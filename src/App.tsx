@@ -493,6 +493,17 @@ export default function App() {
     await loadWorkspace();
   }
 
+  async function handleUpdateExpense(id: number, payload: {
+    expenseDate: string; category: string; description: string; amount: number;
+    paymentMethod: PaymentMethod; referenceNo: string;
+  }) {
+    await authorizedFetch(`/api/expenses/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace();
+  }
+
   async function handleAddInventoryItem(payload: {
     branchId: number;
     sku: string;
@@ -514,6 +525,17 @@ export default function App() {
     await authorizedFetch(`/api/inventory/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ quantity: newQuantity }),
+    });
+    await loadWorkspace();
+  }
+
+  async function handleUpdateInventoryItem(id: number, payload: {
+    sku: string; name: string; category: string; quantity: number; unit: string;
+    reorderLevel: number; unitCost: number;
+  }) {
+    await authorizedFetch(`/api/inventory/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     });
     await loadWorkspace();
   }
@@ -1122,8 +1144,10 @@ export default function App() {
                   onNavigate={setActiveTab}
                   onAddExpense={handleAddExpense}
                   onDeleteExpense={handleDeleteExpense}
+                  onUpdateExpense={handleUpdateExpense}
                   onAddInventoryItem={handleAddInventoryItem}
                   onAdjustInventory={handleAdjustInventory}
+                  onUpdateInventoryItem={handleUpdateInventoryItem}
                   onDeleteInventoryItem={handleDeleteInventoryItem}
                 />
               )}

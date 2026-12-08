@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import { Minus, Plus, Search, Trash2 } from 'lucide-react';
 import {
   formatCurrency,
@@ -31,6 +31,10 @@ interface ExpensesInventoryViewProps {
     referenceNo: string;
   }) => Promise<void>;
   onDeleteExpense: (id: number) => Promise<void>;
+  onUpdateExpense: (id: number, payload: {
+    expenseDate: string; category: string; description: string; amount: number;
+    paymentMethod: PaymentMethod; referenceNo: string;
+  }) => Promise<void>;
   onAddInventoryItem: (payload: {
     branchId: number;
     sku: string;
@@ -42,6 +46,10 @@ interface ExpensesInventoryViewProps {
     unitCost: number;
   }) => Promise<void>;
   onAdjustInventory: (id: number, newQuantity: number) => Promise<void>;
+  onUpdateInventoryItem: (id: number, payload: {
+    sku: string; name: string; category: string; quantity: number; unit: string;
+    reorderLevel: number; unitCost: number;
+  }) => Promise<void>;
   onDeleteInventoryItem: (id: number) => Promise<void>;
 }
 
@@ -55,8 +63,10 @@ export function ExpensesInventoryView({
   onNavigate,
   onAddExpense,
   onDeleteExpense,
+  onUpdateExpense,
   onAddInventoryItem,
   onAdjustInventory,
+  onUpdateInventoryItem,
   onDeleteInventoryItem,
 }: ExpensesInventoryViewProps) {
   const [subTab, setSubTab] = useState<'expenses' | 'inventory'>('expenses');
@@ -78,6 +88,11 @@ export function ExpensesInventoryView({
   const [expRef, setExpRef] = useState('');
   const [expError, setExpError] = useState<string | null>(null);
   const [isSubmittingExp, setIsSubmittingExp] = useState(false);
+  const [editingExpenseId, setEditingExpenseId] = useState<number | null>(null);
+  const [expenseDraft, setExpenseDraft] = useState<{
+    expenseDate: string; category: string; description: string; amount: string;
+    paymentMethod: PaymentMethod; referenceNo: string;
+  } | null>(null);
 
   // Inventory form state (Admin only)
   const [invBranchId, setInvBranchId] = useState<number>(0);
@@ -90,6 +105,11 @@ export function ExpensesInventoryView({
   const [invCost, setInvCost] = useState('0');
   const [invError, setInvError] = useState<string | null>(null);
   const [isSubmittingInv, setIsSubmittingInv] = useState(false);
+  const [editingInventoryId, setEditingInventoryId] = useState<number | null>(null);
+  const [inventoryDraft, setInventoryDraft] = useState<{
+    sku: string; name: string; category: string; quantity: string; unit: string;
+    reorderLevel: string; unitCost: string;
+  } | null>(null);
 
   const branchMap = new Map(branches.map((b) => [b.id, b.name]));
 
@@ -226,6 +246,56 @@ export function ExpensesInventoryView({
     } finally {
       setIsSubmittingInv(false);
     }
+  }
+
+  async function saveExpenseEdit(e: FormEvent, id: number) {
+    e.preventDefault();
+    if (!expenseDraft) return;
+    setExpError(null);
+    const amount = Number(expenseDraft.amount);
+    const err = validateExpenseInput({
+      branchId: expenses.find((item) => item.id === id)?.branchId || 0,
+      expenseDate: expenseDraft.expenseDate,
+      category: expenseDraft.category,
+      description: expenseDraft.description,
+      amount,
+      paymentMethod: expenseDraft.paymentMethod,
+    });
+    if (err) { setExpError(err); return; }
+    setIsSubmittingExp(true);
+    try {
+      await onUpdateExpense(id, { ...expenseDraft, amount, category: expenseDraft.category.trim(), description: expenseDraft.description.trim(), referenceNo: expenseDraft.referenceNo.trim() });
+      setEditingExpenseId(null);
+      setExpenseDraft(null);
+    } catch (submitErr: any) {
+      setExpError(submitErr?.message || 'Unable to update expense.');
+    } finally { setIsSubmittingExp(false); }
+  }
+
+  async function saveInventoryEdit(e: FormEvent, id: number) {
+    e.preventDefault();
+    if (!inventoryDraft) return;
+    setInvError(null);
+    const quantity = Number(inventoryDraft.quantity);
+    const reorderLevel = Number(inventoryDraft.reorderLevel);
+    const unitCost = Number(inventoryDraft.unitCost);
+    const err = validateInventoryInput({
+      branchId: inventory.find((item) => item.id === id)?.branchId || 0,
+      sku: inventoryDraft.sku,
+      name: inventoryDraft.name,
+      category: inventoryDraft.category,
+      quantity,
+      unitCost,
+    });
+    if (err || !Number.isInteger(reorderLevel) || reorderLevel < 0) { setInvError(err || 'Reorder level must be a non-negative whole number.'); return; }
+    setIsSubmittingInv(true);
+    try {
+      await onUpdateInventoryItem(id, { ...inventoryDraft, quantity, reorderLevel, unitCost, sku: inventoryDraft.sku.trim(), name: inventoryDraft.name.trim(), category: inventoryDraft.category.trim(), unit: inventoryDraft.unit.trim() || 'pcs' });
+      setEditingInventoryId(null);
+      setInventoryDraft(null);
+    } catch (submitErr: any) {
+      setInvError(submitErr?.message || 'Unable to update inventory item.');
+    } finally { setIsSubmittingInv(false); }
   }
 
   const canSubmitExpense =
@@ -543,7 +613,8 @@ export function ExpensesInventoryView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-200 text-sm">
-                  {filteredExpenses.map((exp) => (
+                {filteredExpenses.map((exp) => (
+                  <Fragment key={exp.id}>
                     <tr key={exp.id} className="hover:bg-zinc-50/70 transition-colors">
                       <td className="py-3 px-4 font-mono tabular-nums text-xs text-zinc-600 whitespace-nowrap">
                         {exp.expenseDate}
@@ -566,17 +637,37 @@ export function ExpensesInventoryView({
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-zinc-950 whitespace-nowrap">
                         {formatCurrency(exp.amount)}
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button type="button" onClick={() => {
+                          setEditingExpenseId(exp.id);
+                          setExpenseDraft({ expenseDate: exp.expenseDate, category: exp.category, description: exp.description, amount: String(exp.amount), paymentMethod: exp.paymentMethod, referenceNo: exp.referenceNo });
+                        }} className="px-2 py-1 text-xs font-medium border border-zinc-300 rounded hover:bg-zinc-100 cursor-pointer">Edit</button>
+                        {isAdmin && <button
                           type="button"
                           aria-label={`Delete expense ${exp.description}`}
                           onClick={() => onDeleteExpense(exp.id)}
                           className="p-1.5 text-zinc-400 hover:text-red-600 rounded transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
+                        </button>}
                       </td>
                     </tr>
+                    {editingExpenseId === exp.id && expenseDraft && (
+                      <tr key={`${exp.id}-edit`} className="bg-zinc-50">
+                        <td colSpan={8} className="p-4">
+                          <form onSubmit={(e) => saveExpenseEdit(e, exp.id)} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3 items-end">
+                            <label className="text-xs text-zinc-600">Date<input type="date" value={expenseDraft.expenseDate} onChange={(e) => setExpenseDraft({ ...expenseDraft, expenseDate: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                            <label className="text-xs text-zinc-600">Category<input value={expenseDraft.category} onChange={(e) => setExpenseDraft({ ...expenseDraft, category: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                            <label className="text-xs text-zinc-600 xl:col-span-2">Description<input value={expenseDraft.description} onChange={(e) => setExpenseDraft({ ...expenseDraft, description: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                            <label className="text-xs text-zinc-600">Amount<input type="number" min="0.01" step="0.01" value={expenseDraft.amount} onChange={(e) => setExpenseDraft({ ...expenseDraft, amount: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                            <label className="text-xs text-zinc-600">Method<select value={expenseDraft.paymentMethod} onChange={(e) => setExpenseDraft({ ...expenseDraft, paymentMethod: e.target.value as PaymentMethod })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm"><option value="cash">Cash</option><option value="gcash">GCash</option><option value="bank">Bank</option></select></label>
+                            <label className="text-xs text-zinc-600">Reference<input value={expenseDraft.referenceNo} onChange={(e) => setExpenseDraft({ ...expenseDraft, referenceNo: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                            <div className="flex gap-2"><button type="submit" disabled={isSubmittingExp} className="h-9 px-3 text-xs font-semibold text-white bg-zinc-900 rounded disabled:opacity-50">{isSubmittingExp ? 'Saving…' : 'Save changes'}</button><button type="button" onClick={() => { setEditingExpenseId(null); setExpenseDraft(null); }} className="h-9 px-3 text-xs border border-zinc-300 rounded">Cancel</button></div>
+                          </form>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                   ))}
                   {filteredExpenses.length === 0 && (
                     <tr>
@@ -851,7 +942,8 @@ export function ExpensesInventoryView({
                       ? '—'
                       : new Date(updatedAt).toLocaleDateString();
                     return (
-                      <tr key={item.id} className="hover:bg-zinc-50/70 transition-colors">
+                      <Fragment key={item.id}>
+                      <tr className="hover:bg-zinc-50/70 transition-colors">
                         <td className="py-3 px-4 font-mono text-xs text-zinc-600 whitespace-nowrap">
                           {item.sku}
                         </td>
@@ -886,6 +978,15 @@ export function ExpensesInventoryView({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              aria-label={`Edit ${item.name}`}
+                              onClick={() => {
+                                setEditingInventoryId(item.id);
+                                setInventoryDraft({ sku: item.sku, name: item.name, category: item.category, quantity: String(item.quantity), unit: item.unit, reorderLevel: String(item.reorderLevel), unitCost: String(item.unitCost) });
+                              }}
+                              className="px-2 py-1 text-xs font-medium border border-zinc-300 rounded hover:bg-zinc-100 cursor-pointer"
+                            >Edit</button>
+                            <button
+                              type="button"
                               aria-label={`Decrease stock for ${item.name}`}
                               onClick={() =>
                                 onAdjustInventory(item.id, Math.max(0, item.quantity - 1))
@@ -915,6 +1016,27 @@ export function ExpensesInventoryView({
                           </div>
                         </td>
                       </tr>
+                      {editingInventoryId === item.id && inventoryDraft && (
+                        <tr className="bg-zinc-50">
+                          <td colSpan={9} className="p-4">
+                            <form onSubmit={(e) => saveInventoryEdit(e, item.id)} className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3 items-end">
+                              <label className="text-xs text-zinc-600">SKU<input value={inventoryDraft.sku} onChange={(e) => setInventoryDraft({ ...inventoryDraft, sku: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Item name<input value={inventoryDraft.name} onChange={(e) => setInventoryDraft({ ...inventoryDraft, name: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Category<input value={inventoryDraft.category} onChange={(e) => setInventoryDraft({ ...inventoryDraft, category: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Quantity<input type="number" min="0" step="1" value={inventoryDraft.quantity} onChange={(e) => setInventoryDraft({ ...inventoryDraft, quantity: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Unit<input value={inventoryDraft.unit} onChange={(e) => setInventoryDraft({ ...inventoryDraft, unit: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Reorder level<input type="number" min="0" step="1" value={inventoryDraft.reorderLevel} onChange={(e) => setInventoryDraft({ ...inventoryDraft, reorderLevel: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <label className="text-xs text-zinc-600">Unit cost<input type="number" min="0" step="0.01" value={inventoryDraft.unitCost} onChange={(e) => setInventoryDraft({ ...inventoryDraft, unitCost: e.target.value })} className="mt-1 w-full h-9 px-2 border border-zinc-300 rounded bg-white text-sm" /></label>
+                              <div className="col-span-2 sm:col-span-4 xl:col-span-7 flex gap-2">
+                                {invError && <span role="alert" className="self-center text-xs text-red-700">{invError}</span>}
+                                <button type="submit" disabled={isSubmittingInv} className="h-9 px-3 text-xs font-semibold text-white bg-zinc-900 rounded disabled:opacity-50">{isSubmittingInv ? 'Saving…' : 'Save changes'}</button>
+                                <button type="button" onClick={() => { setEditingInventoryId(null); setInventoryDraft(null); setInvError(null); }} className="h-9 px-3 text-xs border border-zinc-300 rounded">Cancel</button>
+                              </div>
+                            </form>
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                   {filteredInventory.length === 0 && (

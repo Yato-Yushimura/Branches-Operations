@@ -217,8 +217,6 @@ def workspace(request):
     if failure:
         return failure
     branches = Branch.objects.all()
-    if user.role != 'admin':
-        branches = branches.filter(id=user.assigned_branch_id) if user.assigned_branch_id else branches.none()
     branch_ids = list(branches.values_list('id', flat=True))
     categories = Category.objects.all()
     inventory = InventoryItem.objects.filter(branch_id__in=branch_ids)
@@ -247,8 +245,6 @@ def export_report(request):
         return failure
     body = json_body(request) or {}
     branch_id = body.get('branchId')
-    if user.role != 'admin':
-        branch_id = user.assigned_branch_id
     branches = Branch.objects.all()
     expenses = Expense.objects.all()
     payments = WorkerPayment.objects.all()
@@ -269,8 +265,6 @@ def branch_access(user, branch_id):
     branch = Branch.objects.filter(id=branch_id).first()
     if not branch:
         raise ValueError('Branch not found.')
-    if user.role != 'admin' and user.assigned_branch_id != branch.id:
-        raise ValueError('Forbidden: Access restricted to your assigned branch.')
     return branch
 
 
@@ -328,7 +322,7 @@ def categories(request, item_id=None):
 
 
 @csrf_exempt
-@require_http_methods(['POST', 'DELETE'])
+@require_http_methods(['POST', 'PATCH', 'DELETE'])
 def expenses(request, item_id=None):
     user, failure = require_actor(request)
     if failure:
@@ -354,6 +348,27 @@ def expenses(request, item_id=None):
     row = Expense.objects.select_related('branch').filter(id=item_id).first()
     if not row:
         return error('Expense record not found.')
+    if request.method == 'PATCH':
+        body = json_body(request) or {}
+        try:
+            expense_date = date.fromisoformat(str(body.get('expenseDate', row.expense_date.isoformat())))
+            amount = Decimal(str(body.get('amount', row.amount)))
+        except (ValueError, InvalidOperation):
+            return error('Enter a valid expense date and amount.')
+        payment = body.get('paymentMethod', row.payment_method)
+        category = str(body.get('category', row.category)).strip()
+        description = str(body.get('description', row.description)).strip()
+        if amount <= 0 or payment not in {'cash', 'gcash', 'bank'} or not category or not description:
+            return error('Enter a category, description, positive amount, and valid payment method.')
+        row.expense_date = expense_date
+        row.category = category
+        row.description = description
+        row.amount = amount
+        row.payment_method = payment
+        row.reference_no = str(body.get('referenceNo', row.reference_no)).strip()
+        row.save(update_fields=['expense_date', 'category', 'description', 'amount', 'payment_method', 'reference_no'])
+        log_action(user, 'expense', 'updated', f'Updated expense entry: {row.description}', row.branch)
+        return JsonResponse(serialize_expense(row))
     if user.role != 'admin' and (row.owner_uid != user.uid or row.branch_id != user.assigned_branch_id):
         return error('Forbidden: Only an administrator or the creator can remove this entry.', 403)
     log_action(user, 'expense', 'deleted', f'Removed expense entry: {row.description}', row.branch)
@@ -397,11 +412,26 @@ def inventory(request, item_id=None):
         quantity = int(body.get('quantity'))
     except (ValueError, TypeError):
         return error('Invalid inventory adjustment.')
-    if quantity < 0 or (user.role != 'admin' and row.branch_id != user.assigned_branch_id):
-        return error('Invalid inventory adjustment or branch access denied.')
-    row.quantity = quantity
-    row.save(update_fields=['quantity', 'updated_at'])
-    log_action(user, 'inventory', 'stock_adjusted', f'Adjusted {row.sku} stock to {quantity}', row.branch)
+    if quantity < 0:
+        return error('Inventory quantity cannot be negative.')
+    sku = str(body.get('sku', row.sku)).strip().upper()
+    name = str(body.get('name', row.name)).strip()
+    category = str(body.get('category', row.category)).strip()
+    unit = str(body.get('unit', row.unit)).strip() or 'pcs'
+    try:
+        reorder = int(body.get('reorderLevel', row.reorder_level))
+        cost = Decimal(str(body.get('unitCost', row.unit_cost)))
+    except (ValueError, TypeError, InvalidOperation):
+        return error('Enter valid reorder level and unit cost.')
+    if not sku or not name or reorder < 0 or cost < 0:
+        return error('SKU/name are required and reorder level/unit cost cannot be negative.')
+    if InventoryItem.objects.filter(branch_id=row.branch_id, sku=sku).exclude(id=row.id).exists():
+        return error('That SKU already exists at this branch.')
+    row.sku, row.name, row.category = sku, name, category
+    row.quantity, row.unit = quantity, unit
+    row.reorder_level, row.unit_cost = reorder, cost
+    row.save()
+    log_action(user, 'inventory', 'updated', f'Updated SKU {row.sku} ({row.name}); quantity {quantity}', row.branch)
     return JsonResponse(serialize_inventory(row))
 
 
@@ -431,8 +461,6 @@ def worker_payments(request, item_id=None):
     row = WorkerPayment.objects.select_related('branch').filter(id=item_id).first()
     if not row:
         return error('Worker payment not found.')
-    if user.role != 'admin' and row.branch_id != user.assigned_branch_id:
-        return error('Forbidden: Access restricted to your assigned branch.', 403)
     status = body.get('status')
     if status not in {'paid', 'pending'}:
         return error('Invalid payment status update.')
@@ -468,8 +496,6 @@ def equipment(request, item_id=None):
     row = Equipment.objects.select_related('branch').filter(id=item_id).first()
     if not row:
         return error('Equipment not found.')
-    if user.role != 'admin' and row.branch_id != user.assigned_branch_id:
-        return error('Forbidden: Access restricted to your assigned branch.', 403)
     if body.get('status') not in statuses:
         return error('Invalid equipment status update.')
     row.status = body['status']
