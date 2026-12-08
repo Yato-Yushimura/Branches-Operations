@@ -24,6 +24,7 @@ interface AdminConsoleViewProps {
     assignedBranchId: number | null;
   }) => Promise<void>;
   onToggleUserActive: (userId: number, isActive: boolean) => Promise<void>;
+  onSetUserPassword: (userId: number, password: string) => Promise<void>;
   onDeleteUser: (userId: number) => Promise<void>;
   onCreateCategory: (payload: {
     name: string;
@@ -45,6 +46,7 @@ export function AdminConsoleView({
   mcpTokens,
   onCreateUser,
   onToggleUserActive,
+  onSetUserPassword,
   onDeleteUser,
   onCreateCategory,
   onDeleteCategory,
@@ -61,6 +63,10 @@ export function AdminConsoleView({
   const [userPassword, setUserPassword] = useState('');
   const [userError, setUserError] = useState<string | null>(null);
   const [isCreatingUser, setIsCreatingUser] = useState(false);
+  const [pwEditUserId, setPwEditUserId] = useState<number | null>(null);
+  const [pwDraft, setPwDraft] = useState('');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwNotice, setPwNotice] = useState<string | null>(null);
 
   // Create Category form state
   const [catName, setCatName] = useState('');
@@ -389,25 +395,83 @@ export function AdminConsoleView({
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {isSelf ? (
-                            <span className="text-xs text-zinc-400">Current Admin</span>
+                          {pwEditUserId === u.id ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="password"
+                                minLength={8}
+                                placeholder="New password (8+)"
+                                value={pwDraft}
+                                onChange={(e) => setPwDraft(e.target.value)}
+                                className="h-8 w-36 px-2 text-xs bg-white border border-zinc-300 rounded text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                              />
+                              <button
+                                type="button"
+                                disabled={pwSaving || pwDraft.length < 8}
+                                onClick={async () => {
+                                  setPwSaving(true);
+                                  setUserError(null);
+                                  setPwNotice(null);
+                                  try {
+                                    await onSetUserPassword(u.id, pwDraft);
+                                    setPwEditUserId(null);
+                                    setPwDraft('');
+                                    setPwNotice(`Updated password for ${u.email}.`);
+                                  } catch (err: any) {
+                                    setUserError(
+                                      err?.message || 'Unable to update password.'
+                                    );
+                                  } finally {
+                                    setPwSaving(false);
+                                  }
+                                }}
+                                className="px-2.5 py-1 text-xs font-semibold text-white bg-zinc-900 rounded hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPwEditUserId(null);
+                                  setPwDraft('');
+                                }}
+                                className="px-2 py-1 text-xs text-zinc-600 hover:text-zinc-950 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           ) : (
                             <div className="inline-flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => onToggleUserActive(u.id, !u.isActive)}
+                                onClick={() => {
+                                  setPwEditUserId(u.id);
+                                  setPwDraft('');
+                                  setPwNotice(null);
+                                }}
                                 className="px-2.5 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded cursor-pointer"
                               >
-                                {u.isActive ? 'Disable' : 'Enable'}
+                                Set Password
                               </button>
-                              <button
-                                type="button"
-                                aria-label={`Delete user ${u.email}`}
-                                onClick={() => onDeleteUser(u.id)}
-                                className="p-1.5 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                              </button>
+                              {!isSelf && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleUserActive(u.id, !u.isActive)}
+                                    className="px-2.5 py-1 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded cursor-pointer"
+                                  >
+                                    {u.isActive ? 'Disable' : 'Enable'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Delete user ${u.email}`}
+                                    onClick={() => onDeleteUser(u.id)}
+                                    className="p-1.5 text-zinc-400 hover:text-red-600 rounded cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           )}
                         </td>
@@ -417,6 +481,11 @@ export function AdminConsoleView({
                 </tbody>
               </table>
             </div>
+            {pwNotice && (
+              <div className="px-4 py-2.5 border-t border-zinc-200 bg-zinc-50 text-xs text-zinc-700">
+                {pwNotice}
+              </div>
+            )}
           </div>
         </div>
       )}

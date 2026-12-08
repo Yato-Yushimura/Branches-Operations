@@ -100,38 +100,63 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<UserAccountRecord[]>([]);
   const [mcpTokens, setMcpTokens] = useState<McpTokenRecord[]>([]);
 
-  const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+  const [apiBase, setApiBase] = useState(() =>
+    (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+  );
   const isStaticGithubPages =
     typeof window !== 'undefined' &&
     window.location.hostname.endsWith('.github.io') &&
     !apiBase;
 
-  const fetchAuthBootstrap = useCallback(async () => {
-    if (isStaticGithubPages) {
-      setAuthStatus((prev) => ({
-        ...prev,
-        googleAuthEnabled: false,
-        backendReachable: false,
-      }));
-      return;
-    }
-    try {
-      const res = await fetch(`${apiBase}/api/auth/status`);
-      if (!res.ok) {
-        setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
-        return;
+  const fetchAuthBootstrap = useCallback(
+    async (overrideBase?: string) => {
+      const targetBase = (overrideBase ?? apiBase).replace(/\/+$/, '');
+      const skipOnStatic =
+        typeof window !== 'undefined' &&
+        window.location.hostname.endsWith('.github.io') &&
+        !targetBase;
+
+      if (skipOnStatic) {
+        setAuthStatus((prev) => ({
+          ...prev,
+          googleAuthEnabled: false,
+          backendReachable: false,
+        }));
+        return false;
       }
-      const data = await res.json();
-      setAuthStatus({
-        adminInitialized: Boolean(data.adminInitialized),
-        designatedAdminEmail: String(data.designatedAdminEmail || ''),
-        googleAuthEnabled: Boolean(data.googleAuthEnabled),
-        backendReachable: true,
-      });
-    } catch {
-      setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+      try {
+        const res = await fetch(`${targetBase}/api/auth/status`);
+        if (!res.ok) {
+          setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+          return false;
+        }
+        const data = await res.json();
+        setAuthStatus({
+          adminInitialized: Boolean(data.adminInitialized),
+          designatedAdminEmail: String(data.designatedAdminEmail || ''),
+          googleAuthEnabled: Boolean(data.googleAuthEnabled),
+          backendReachable: true,
+        });
+        return true;
+      } catch {
+        setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+        return false;
+      }
+    },
+    [apiBase]
+  );
+
+  async function handleConnectBackend(backendUrl: string) {
+    const clean = backendUrl.trim().replace(/\/+$/, '');
+    const ok = await fetchAuthBootstrap(clean);
+    if (!ok) {
+      throw new Error(
+        'Could not reach /api/auth/status at that URL. Verify the server is running and CORS_ORIGINS includes this page origin.'
+      );
     }
-  }, [apiBase, isStaticGithubPages]);
+    setApiBase(clean);
+    await initFirebaseClient(clean);
+  }
 
   useEffect(() => {
     let active = true;
@@ -139,7 +164,7 @@ export default function App() {
 
     async function bootstrap() {
       await fetchAuthBootstrap();
-      const firebaseReady = await initFirebaseClient();
+      const firebaseReady = await initFirebaseClient(apiBase || undefined);
       if (!active) return;
 
       if (firebaseReady) {
@@ -188,7 +213,7 @@ export default function App() {
       active = false;
       unsubscribeFirebase();
     };
-  }, [fetchAuthBootstrap]);
+  }, [fetchAuthBootstrap, apiBase, isStaticGithubPages]);
 
   const authorizedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
@@ -525,6 +550,14 @@ export default function App() {
     await loadWorkspace();
   }
 
+  async function handleSetUserPassword(userId: number, password: string) {
+    await authorizedFetch(`/api/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ password }),
+    });
+    await loadWorkspace();
+  }
+
   async function handleDeleteUser(userId: number) {
     await authorizedFetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
     await loadWorkspace();
@@ -772,11 +805,13 @@ export default function App() {
         designatedAdminEmail={authStatus.designatedAdminEmail}
         googleAuthEnabled={authStatus.googleAuthEnabled}
         backendReachable={authStatus.backendReachable}
+        currentApiBase={apiBase}
         isSigningIn={isSigningIn}
         errorMessage={authError}
         onPasswordLogin={handlePasswordLogin}
         onBootstrapAdmin={handleBootstrapAdmin}
         onGoogleSignIn={handleGoogleSignIn}
+        onConnectBackend={handleConnectBackend}
       />
     );
   }
@@ -1085,6 +1120,7 @@ export default function App() {
                   mcpTokens={mcpTokens}
                   onCreateUser={handleCreateUser}
                   onToggleUserActive={handleToggleUserActive}
+                  onSetUserPassword={handleSetUserPassword}
                   onDeleteUser={handleDeleteUser}
                   onCreateCategory={handleCreateCategory}
                   onDeleteCategory={handleDeleteCategory}

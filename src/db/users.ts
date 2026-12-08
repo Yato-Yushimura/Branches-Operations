@@ -8,8 +8,9 @@ import {
   verifyPassword,
 } from '../lib/security.ts';
 
+const envAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 export const DESIGNATED_ADMIN_EMAIL = (
-  process.env.ADMIN_EMAIL || 'GodBaconMaster5@gmail.com'
+  envAdminEmail.includes('@') ? envAdminEmail : 'GodBaconMaster5@gmail.com'
 )
   .trim()
   .toLowerCase();
@@ -50,7 +51,9 @@ export async function getAuthBootstrapStatus(): Promise<{
     .where(eq(users.role, 'admin'));
 
   const envPassConfigured = Boolean(
-    process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length >= 8
+    envAdminEmail.includes('@') &&
+      process.env.ADMIN_PASSWORD &&
+      process.env.ADMIN_PASSWORD.trim().length >= 8
   );
 
   const hasPasswordAdmin = adminRows.some((r) => Boolean(r.passwordHash));
@@ -79,7 +82,9 @@ export async function claimInitialAdmin(input: {
     .where(eq(users.role, 'admin'));
 
   const envPassConfigured = Boolean(
-    process.env.ADMIN_PASSWORD && process.env.ADMIN_PASSWORD.trim().length >= 8
+    envAdminEmail.includes('@') &&
+      process.env.ADMIN_PASSWORD &&
+      process.env.ADMIN_PASSWORD.trim().length >= 8
   );
   if (envPassConfigured) {
     throw new Error('Admin password is managed by server environment configuration.');

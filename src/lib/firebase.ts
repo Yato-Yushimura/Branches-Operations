@@ -32,16 +32,21 @@ function buildConfigFromEnv(): Record<string, string> | null {
   return null;
 }
 
-export async function initFirebaseClient(): Promise<boolean> {
+export async function initFirebaseClient(
+  apiBaseOverride?: string
+): Promise<boolean> {
   if (firebaseAuth) return true;
-  if (initPromise) return initPromise;
+  if (initPromise && !apiBaseOverride) return initPromise;
 
-  initPromise = (async () => {
+  const runInit = async () => {
     try {
       let config: Record<string, string> | null = buildConfigFromEnv();
 
       if (!config) {
-        const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+        const apiBase = (
+          apiBaseOverride ??
+          (import.meta.env.VITE_API_BASE_URL || '')
+        ).replace(/\/+$/, '');
         const isStaticGhPages =
           typeof window !== 'undefined' &&
           window.location.hostname.endsWith('.github.io') &&
@@ -79,8 +84,9 @@ export async function initFirebaseClient(): Promise<boolean> {
     } catch {
       return false;
     }
-  })();
+  };
 
+  initPromise = runInit();
   return initPromise;
 }
 
