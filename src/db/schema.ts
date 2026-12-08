@@ -14,7 +14,31 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   displayName: text('display_name'),
-  role: text('role').notNull().default('manager'),
+  role: text('role').notNull().default('staff'), // 'admin' | 'staff'
+  passwordHash: text('password_hash'),
+  assignedBranchId: integer('assigned_branch_id'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdByEmail: text('created_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const categories = pgTable('categories', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  scope: text('scope').notNull(), // 'expense' | 'inventory' | 'equipment'
+  createdByEmail: text('created_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const mcpTokens = pgTable('mcp_tokens', {
+  id: serial('id').primaryKey(),
+  label: text('label').notNull(),
+  tokenPrefix: text('token_prefix').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  permissions: text('permissions').notNull().default('read'), // 'read' | 'read_write'
+  createdByEmail: text('created_by_email').notNull(),
+  isRevoked: boolean('is_revoked').notNull().default(false),
+  lastUsedAt: timestamp('last_used_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

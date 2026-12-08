@@ -1,4 +1,5 @@
 export type BranchType = 'warehouse' | 'retail_store' | 'project_site';
+export type CategoryScope = 'expense' | 'inventory' | 'equipment';
 export type PaymentMethod = 'cash' | 'gcash' | 'bank';
 export type WorkerPaymentStatus = 'paid' | 'pending';
 export type EquipmentStatus =
@@ -6,6 +7,38 @@ export type EquipmentStatus =
   | 'deployed'
   | 'maintenance'
   | 'out_of_service';
+export type UserRole = 'admin' | 'staff';
+
+export interface UserAccountRecord {
+  id: number;
+  uid: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  assignedBranchId: number | null;
+  isActive: boolean;
+  createdByEmail: string;
+  createdAt: string;
+}
+
+export interface CategoryRecord {
+  id: number;
+  name: string;
+  scope: CategoryScope;
+  createdByEmail: string;
+  createdAt?: string;
+}
+
+export interface McpTokenRecord {
+  id: number;
+  label: string;
+  tokenPrefix: string;
+  permissions: 'read' | 'read_write';
+  createdByEmail: string;
+  isRevoked: boolean;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
 
 export interface BranchRecord {
   id: number;
@@ -138,6 +171,17 @@ export function formatBranchType(type: BranchType): string {
   }
 }
 
+export function formatCategoryScope(scope: CategoryScope): string {
+  switch (scope) {
+    case 'expense':
+      return 'Expense Category';
+    case 'inventory':
+      return 'Inventory Category';
+    case 'equipment':
+      return 'Equipment Category';
+  }
+}
+
 export function formatPaymentMethod(method: PaymentMethod): string {
   switch (method) {
     case 'cash':
@@ -166,6 +210,19 @@ export function isValidIsoDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value.trim());
 }
 
+export function validateCategoryInput(input: {
+  name?: string;
+  scope?: string;
+}): string | null {
+  if (!input.name || input.name.trim().length < 2) {
+    return 'Category name must be at least 2 characters.';
+  }
+  if (!['expense', 'inventory', 'equipment'].includes(input.scope || '')) {
+    return 'Category scope must be Expense, Inventory, or Equipment.';
+  }
+  return null;
+}
+
 export function validateExpenseInput(input: {
   branchId?: number;
   expenseDate?: string;
@@ -181,7 +238,7 @@ export function validateExpenseInput(input: {
     return 'Please provide a valid expense date (YYYY-MM-DD).';
   }
   if (!input.category || input.category.trim().length < 2) {
-    return 'Please specify an expense category.';
+    return 'Please select or enter an expense category.';
   }
   if (!input.description || input.description.trim().length < 2) {
     return 'Please enter a short description.';
@@ -423,7 +480,7 @@ export function computeAutomatedReport(params: {
 
   return {
     generatedAt: new Date().toISOString(),
-    engine: params.engineLabel || 'TypeScript Ledger Engine',
+    engine: params.engineLabel || 'Operations Ledger Engine',
     totalExpenses,
     totalPayrollPaid,
     totalPayrollPending,

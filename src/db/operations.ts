@@ -1,173 +1,104 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   activityLogs,
   branches,
+  categories,
   equipment,
   expenses,
   inventoryItems,
+  mcpTokens,
   workerPayments,
 } from './schema.ts';
-import { INITIAL_SANDBOX_DATA } from '../utils/seedData.ts';
+import { generateMcpToken, hashMcpToken } from '../lib/security.ts';
 
 function wrapDbError(context: string, error: unknown): never {
   console.error(`${context}:`, error);
-  throw new Error(`${context}. Please try again.`, { cause: error });
-}
-
-export async function ensureDefaultWorkspace(ownerUid: string, email: string) {
-  try {
-    const existingBranches = await db
-      .select()
-      .from(branches)
-      .where(eq(branches.ownerUid, ownerUid))
-      .orderBy(branches.id);
-
-    if (existingBranches.length > 0) {
-      return;
-    }
-
-    const branchIdMap = new Map<number, number>();
-    for (const b of INITIAL_SANDBOX_DATA.branches) {
-      const [inserted] = await db
-        .insert(branches)
-        .values({
-          ownerUid,
-          name: b.name,
-          type: b.type,
-          location: b.location,
-          managerName: b.managerName,
-          isActive: b.isActive,
-        })
-        .returning();
-      branchIdMap.set(b.id, inserted.id);
-    }
-
-    for (const item of INITIAL_SANDBOX_DATA.inventory) {
-      const mappedBranchId = branchIdMap.get(item.branchId);
-      if (!mappedBranchId) continue;
-      await db.insert(inventoryItems).values({
-        ownerUid,
-        branchId: mappedBranchId,
-        sku: item.sku,
-        name: item.name,
-        category: item.category,
-        quantity: item.quantity,
-        unit: item.unit,
-        reorderLevel: item.reorderLevel,
-        unitCost: item.unitCost,
-      });
-    }
-
-    for (const exp of INITIAL_SANDBOX_DATA.expenses) {
-      const mappedBranchId = branchIdMap.get(exp.branchId);
-      if (!mappedBranchId) continue;
-      await db.insert(expenses).values({
-        ownerUid,
-        branchId: mappedBranchId,
-        expenseDate: exp.expenseDate,
-        category: exp.category,
-        description: exp.description,
-        amount: exp.amount,
-        paymentMethod: exp.paymentMethod,
-        referenceNo: exp.referenceNo,
-        createdByEmail: email || exp.createdByEmail,
-      });
-    }
-
-    for (const pay of INITIAL_SANDBOX_DATA.workerPayments) {
-      const mappedBranchId = branchIdMap.get(pay.branchId);
-      if (!mappedBranchId) continue;
-      await db.insert(workerPayments).values({
-        ownerUid,
-        branchId: mappedBranchId,
-        workerName: pay.workerName,
-        workerRole: pay.workerRole,
-        paymentDate: pay.paymentDate,
-        periodLabel: pay.periodLabel,
-        amount: pay.amount,
-        paymentMethod: pay.paymentMethod,
-        status: pay.status,
-        notes: pay.notes,
-      });
-    }
-
-    for (const eqRow of INITIAL_SANDBOX_DATA.equipment) {
-      const mappedBranchId = branchIdMap.get(eqRow.branchId);
-      if (!mappedBranchId) continue;
-      await db.insert(equipment).values({
-        ownerUid,
-        branchId: mappedBranchId,
-        assetCode: eqRow.assetCode,
-        name: eqRow.name,
-        category: eqRow.category,
-        status: eqRow.status,
-        assignedTo: eqRow.assignedTo,
-        lastCheckedDate: eqRow.lastCheckedDate,
-        notes: eqRow.notes,
-      });
-    }
-
-    await db.insert(activityLogs).values({
-      ownerUid,
-      branchId: branchIdMap.get(1) ?? null,
-      entityType: 'workspace',
-      action: 'initialized',
-      summary: 'Initialized multi-branch operations workspace (Warehouse, Retail Store, Project Site)',
-      actorEmail: email || 'manager@branchledger.ph',
-    });
-  } catch (error) {
-    wrapDbError('Failed to initialize workspace records', error);
+  if (
+    error instanceof Error &&
+    (error.message.includes('not found') ||
+      error.message.includes('already exists') ||
+      error.message.includes('Invalid') ||
+      error.message.includes('Access restricted') ||
+      error.message.includes('Forbidden'))
+  ) {
+    throw error;
   }
+  throw new Error(`${context}. Please try again.`);
 }
 
-export async function getWorkspaceData(ownerUid: string, email: string) {
+export async function getWorkspaceData(assignedBranchId: number | null = null) {
   try {
-    await ensureDefaultWorkspace(ownerUid, email);
-
     const [
       branchRows,
+      categoryRows,
       inventoryRows,
       expenseRows,
       payrollRows,
       equipmentRows,
       logRows,
     ] = await Promise.all([
-      db
-        .select()
-        .from(branches)
-        .where(eq(branches.ownerUid, ownerUid))
-        .orderBy(branches.id),
-      db
-        .select()
-        .from(inventoryItems)
-        .where(eq(inventoryItems.ownerUid, ownerUid))
-        .orderBy(desc(inventoryItems.updatedAt), desc(inventoryItems.id)),
-      db
-        .select()
-        .from(expenses)
-        .where(eq(expenses.ownerUid, ownerUid))
-        .orderBy(desc(expenses.expenseDate), desc(expenses.id)),
-      db
-        .select()
-        .from(workerPayments)
-        .where(eq(workerPayments.ownerUid, ownerUid))
-        .orderBy(desc(workerPayments.paymentDate), desc(workerPayments.id)),
-      db
-        .select()
-        .from(equipment)
-        .where(eq(equipment.ownerUid, ownerUid))
-        .orderBy(desc(equipment.updatedAt), desc(equipment.id)),
-      db
-        .select()
-        .from(activityLogs)
-        .where(eq(activityLogs.ownerUid, ownerUid))
-        .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
-        .limit(80),
+      assignedBranchId
+        ? db.select().from(branches).where(eq(branches.id, assignedBranchId)).orderBy(branches.id)
+        : db.select().from(branches).orderBy(branches.id),
+      db.select().from(categories).orderBy(asc(categories.scope), asc(categories.name)),
+      assignedBranchId
+        ? db
+            .select()
+            .from(inventoryItems)
+            .where(eq(inventoryItems.branchId, assignedBranchId))
+            .orderBy(desc(inventoryItems.updatedAt), desc(inventoryItems.id))
+        : db
+            .select()
+            .from(inventoryItems)
+            .orderBy(desc(inventoryItems.updatedAt), desc(inventoryItems.id)),
+      assignedBranchId
+        ? db
+            .select()
+            .from(expenses)
+            .where(eq(expenses.branchId, assignedBranchId))
+            .orderBy(desc(expenses.expenseDate), desc(expenses.id))
+        : db
+            .select()
+            .from(expenses)
+            .orderBy(desc(expenses.expenseDate), desc(expenses.id)),
+      assignedBranchId
+        ? db
+            .select()
+            .from(workerPayments)
+            .where(eq(workerPayments.branchId, assignedBranchId))
+            .orderBy(desc(workerPayments.paymentDate), desc(workerPayments.id))
+        : db
+            .select()
+            .from(workerPayments)
+            .orderBy(desc(workerPayments.paymentDate), desc(workerPayments.id)),
+      assignedBranchId
+        ? db
+            .select()
+            .from(equipment)
+            .where(eq(equipment.branchId, assignedBranchId))
+            .orderBy(desc(equipment.updatedAt), desc(equipment.id))
+        : db
+            .select()
+            .from(equipment)
+            .orderBy(desc(equipment.updatedAt), desc(equipment.id)),
+      assignedBranchId
+        ? db
+            .select()
+            .from(activityLogs)
+            .where(eq(activityLogs.branchId, assignedBranchId))
+            .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
+            .limit(80)
+        : db
+            .select()
+            .from(activityLogs)
+            .orderBy(desc(activityLogs.createdAt), desc(activityLogs.id))
+            .limit(80),
     ]);
 
     return {
       branches: branchRows,
+      categories: categoryRows,
       inventory: inventoryRows,
       expenses: expenseRows,
       workerPayments: payrollRows,
@@ -179,19 +110,98 @@ export async function getWorkspaceData(ownerUid: string, email: string) {
   }
 }
 
-async function assertBranchOwned(ownerUid: string, branchId: number) {
+async function assertBranchAccessible(
+  branchId: number,
+  assignedBranchId: number | null
+) {
+  if (assignedBranchId && assignedBranchId !== branchId) {
+    throw new Error('Forbidden: Access restricted to your assigned branch.');
+  }
   const [branch] = await db
     .select()
     .from(branches)
-    .where(and(eq(branches.id, branchId), eq(branches.ownerUid, ownerUid)));
+    .where(eq(branches.id, branchId));
   if (!branch) {
-    throw new Error('Branch not found or access denied.');
+    throw new Error('Branch not found.');
   }
   return branch;
 }
 
+// --- Categories (Admin-managed) ---
+export async function createCategory(
+  actorUid: string,
+  actorEmail: string,
+  input: { name: string; scope: 'expense' | 'inventory' | 'equipment' }
+) {
+  try {
+    const cleanName = input.name.trim();
+    const existing = await db
+      .select()
+      .from(categories)
+      .where(
+        and(
+          eq(categories.scope, input.scope),
+          sql`lower(${categories.name}) = ${cleanName.toLowerCase()}`
+        )
+      );
+    if (existing.length > 0) {
+      throw new Error(`Category "${cleanName}" already exists under ${input.scope}.`);
+    }
+
+    const [created] = await db
+      .insert(categories)
+      .values({
+        name: cleanName,
+        scope: input.scope,
+        createdByEmail: actorEmail,
+      })
+      .returning();
+
+    await db.insert(activityLogs).values({
+      ownerUid: actorUid,
+      branchId: null,
+      entityType: 'category',
+      action: 'created',
+      summary: `Admin added ${created.scope} category "${created.name}"`,
+      actorEmail,
+    });
+
+    return created;
+  } catch (error) {
+    wrapDbError('Failed to create category', error);
+  }
+}
+
+export async function deleteCategory(
+  actorUid: string,
+  actorEmail: string,
+  categoryId: number
+) {
+  try {
+    const [deleted] = await db
+      .delete(categories)
+      .where(eq(categories.id, categoryId))
+      .returning();
+    if (!deleted) {
+      throw new Error('Category not found.');
+    }
+    await db.insert(activityLogs).values({
+      ownerUid: actorUid,
+      branchId: null,
+      entityType: 'category',
+      action: 'deleted',
+      summary: `Admin removed ${deleted.scope} category "${deleted.name}"`,
+      actorEmail,
+    });
+    return deleted;
+  } catch (error) {
+    wrapDbError('Failed to delete category', error);
+  }
+}
+
+// --- Branches (Admin-managed) ---
 export async function createBranch(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
   input: { name: string; type: string; location: string; managerName: string }
 ) {
@@ -199,7 +209,7 @@ export async function createBranch(
     const [created] = await db
       .insert(branches)
       .values({
-        ownerUid,
+        ownerUid: actorUid,
         name: input.name.trim(),
         type: input.type,
         location: input.location.trim(),
@@ -209,7 +219,7 @@ export async function createBranch(
       .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: created.id,
       entityType: 'branch',
       action: 'created',
@@ -223,9 +233,38 @@ export async function createBranch(
   }
 }
 
-export async function createExpense(
-  ownerUid: string,
+export async function deleteBranch(
+  actorUid: string,
   actorEmail: string,
+  branchId: number
+) {
+  try {
+    const [deleted] = await db
+      .delete(branches)
+      .where(eq(branches.id, branchId))
+      .returning();
+    if (!deleted) {
+      throw new Error('Branch not found.');
+    }
+    await db.insert(activityLogs).values({
+      ownerUid: actorUid,
+      branchId: null,
+      entityType: 'branch',
+      action: 'deleted',
+      summary: `Admin removed branch "${deleted.name}"`,
+      actorEmail,
+    });
+    return deleted;
+  } catch (error) {
+    wrapDbError('Failed to delete branch', error);
+  }
+}
+
+// --- Expenses ---
+export async function createExpense(
+  actorUid: string,
+  actorEmail: string,
+  assignedBranchId: number | null,
   input: {
     branchId: number;
     expenseDate: string;
@@ -237,11 +276,11 @@ export async function createExpense(
   }
 ) {
   try {
-    const branch = await assertBranchOwned(ownerUid, input.branchId);
+    const branch = await assertBranchAccessible(input.branchId, assignedBranchId);
     const [created] = await db
       .insert(expenses)
       .values({
-        ownerUid,
+        ownerUid: actorUid,
         branchId: input.branchId,
         expenseDate: input.expenseDate.trim(),
         category: input.category.trim(),
@@ -254,7 +293,7 @@ export async function createExpense(
       .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: branch.id,
       entityType: 'expense',
       action: 'created',
@@ -271,22 +310,34 @@ export async function createExpense(
 }
 
 export async function deleteExpense(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
+  isAdmin: boolean,
+  assignedBranchId: number | null,
   expenseId: number
 ) {
   try {
-    const [deleted] = await db
-      .delete(expenses)
-      .where(and(eq(expenses.id, expenseId), eq(expenses.ownerUid, ownerUid)))
-      .returning();
-
-    if (!deleted) {
+    const [existing] = await db
+      .select()
+      .from(expenses)
+      .where(eq(expenses.id, expenseId));
+    if (!existing) {
       throw new Error('Expense record not found.');
     }
+    if (assignedBranchId && existing.branchId !== assignedBranchId) {
+      throw new Error('Forbidden: Access restricted to your assigned branch.');
+    }
+    if (!isAdmin && existing.ownerUid !== actorUid) {
+      throw new Error('Forbidden: Only an administrator or the creator can remove this entry.');
+    }
+
+    const [deleted] = await db
+      .delete(expenses)
+      .where(eq(expenses.id, expenseId))
+      .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: deleted.branchId,
       entityType: 'expense',
       action: 'deleted',
@@ -300,8 +351,9 @@ export async function deleteExpense(
   }
 }
 
+// --- Inventory Items (Admin creates/deletes items; Staff & Admin adjust counts) ---
 export async function createInventoryItem(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
   input: {
     branchId: number;
@@ -315,11 +367,11 @@ export async function createInventoryItem(
   }
 ) {
   try {
-    const branch = await assertBranchOwned(ownerUid, input.branchId);
+    const branch = await assertBranchAccessible(input.branchId, null);
     const [created] = await db
       .insert(inventoryItems)
       .values({
-        ownerUid,
+        ownerUid: actorUid,
         branchId: input.branchId,
         sku: input.sku.trim().toUpperCase(),
         name: input.name.trim(),
@@ -332,7 +384,7 @@ export async function createInventoryItem(
       .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: branch.id,
       entityType: 'inventory',
       action: 'created',
@@ -347,29 +399,35 @@ export async function createInventoryItem(
 }
 
 export async function updateInventoryQuantity(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
+  assignedBranchId: number | null,
   itemId: number,
   quantity: number
 ) {
   try {
+    const [existing] = await db
+      .select()
+      .from(inventoryItems)
+      .where(eq(inventoryItems.id, itemId));
+    if (!existing) {
+      throw new Error('Inventory item not found.');
+    }
+    if (assignedBranchId && existing.branchId !== assignedBranchId) {
+      throw new Error('Forbidden: Access restricted to your assigned branch.');
+    }
+
     const [updated] = await db
       .update(inventoryItems)
       .set({
         quantity: Math.max(0, Math.round(Number(quantity))),
         updatedAt: new Date(),
       })
-      .where(
-        and(eq(inventoryItems.id, itemId), eq(inventoryItems.ownerUid, ownerUid))
-      )
+      .where(eq(inventoryItems.id, itemId))
       .returning();
 
-    if (!updated) {
-      throw new Error('Inventory item not found.');
-    }
-
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: updated.branchId,
       entityType: 'inventory',
       action: 'stock_adjusted',
@@ -383,9 +441,38 @@ export async function updateInventoryQuantity(
   }
 }
 
-export async function createWorkerPayment(
-  ownerUid: string,
+export async function deleteInventoryItem(
+  actorUid: string,
   actorEmail: string,
+  itemId: number
+) {
+  try {
+    const [deleted] = await db
+      .delete(inventoryItems)
+      .where(eq(inventoryItems.id, itemId))
+      .returning();
+    if (!deleted) {
+      throw new Error('Inventory item not found.');
+    }
+    await db.insert(activityLogs).values({
+      ownerUid: actorUid,
+      branchId: deleted.branchId,
+      entityType: 'inventory',
+      action: 'deleted',
+      summary: `Removed inventory item ${deleted.sku} (${deleted.name})`,
+      actorEmail,
+    });
+    return deleted;
+  } catch (error) {
+    wrapDbError('Failed to delete inventory item', error);
+  }
+}
+
+// --- Worker Payments ---
+export async function createWorkerPayment(
+  actorUid: string,
+  actorEmail: string,
+  assignedBranchId: number | null,
   input: {
     branchId: number;
     workerName: string;
@@ -399,11 +486,11 @@ export async function createWorkerPayment(
   }
 ) {
   try {
-    const branch = await assertBranchOwned(ownerUid, input.branchId);
+    const branch = await assertBranchAccessible(input.branchId, assignedBranchId);
     const [created] = await db
       .insert(workerPayments)
       .values({
-        ownerUid,
+        ownerUid: actorUid,
         branchId: input.branchId,
         workerName: input.workerName.trim(),
         workerRole: input.workerRole.trim(),
@@ -417,7 +504,7 @@ export async function createWorkerPayment(
       .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: branch.id,
       entityType: 'worker_payment',
       action: 'created',
@@ -435,30 +522,33 @@ export async function createWorkerPayment(
 }
 
 export async function updateWorkerPaymentStatus(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
+  assignedBranchId: number | null,
   paymentId: number,
   status: string
 ) {
   try {
+    const [existing] = await db
+      .select()
+      .from(workerPayments)
+      .where(eq(workerPayments.id, paymentId));
+    if (!existing) {
+      throw new Error('Worker payment record not found.');
+    }
+    if (assignedBranchId && existing.branchId !== assignedBranchId) {
+      throw new Error('Forbidden: Access restricted to your assigned branch.');
+    }
+
     const safeStatus = status === 'pending' ? 'pending' : 'paid';
     const [updated] = await db
       .update(workerPayments)
       .set({ status: safeStatus })
-      .where(
-        and(
-          eq(workerPayments.id, paymentId),
-          eq(workerPayments.ownerUid, ownerUid)
-        )
-      )
+      .where(eq(workerPayments.id, paymentId))
       .returning();
 
-    if (!updated) {
-      throw new Error('Worker payment record not found.');
-    }
-
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: updated.branchId,
       entityType: 'worker_payment',
       action: 'status_updated',
@@ -472,8 +562,9 @@ export async function updateWorkerPaymentStatus(
   }
 }
 
+// --- Equipment (Admin registers; Staff & Admin update status) ---
 export async function createEquipment(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
   input: {
     branchId: number;
@@ -487,11 +578,11 @@ export async function createEquipment(
   }
 ) {
   try {
-    const branch = await assertBranchOwned(ownerUid, input.branchId);
+    const branch = await assertBranchAccessible(input.branchId, null);
     const [created] = await db
       .insert(equipment)
       .values({
-        ownerUid,
+        ownerUid: actorUid,
         branchId: input.branchId,
         assetCode: input.assetCode.trim().toUpperCase(),
         name: input.name.trim(),
@@ -504,7 +595,7 @@ export async function createEquipment(
       .returning();
 
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: branch.id,
       entityType: 'equipment',
       action: 'created',
@@ -519,8 +610,9 @@ export async function createEquipment(
 }
 
 export async function updateEquipmentStatus(
-  ownerUid: string,
+  actorUid: string,
   actorEmail: string,
+  assignedBranchId: number | null,
   equipmentId: number,
   input: {
     status: string;
@@ -530,28 +622,35 @@ export async function updateEquipmentStatus(
   }
 ) {
   try {
+    const [existing] = await db
+      .select()
+      .from(equipment)
+      .where(eq(equipment.id, equipmentId));
+    if (!existing) {
+      throw new Error('Equipment record not found.');
+    }
+    if (assignedBranchId && existing.branchId !== assignedBranchId) {
+      throw new Error('Forbidden: Access restricted to your assigned branch.');
+    }
+
     const [updated] = await db
       .update(equipment)
       .set({
         status: input.status,
-        ...(input.assignedTo !== undefined ? { assignedTo: input.assignedTo.trim() } : {}),
+        ...(input.assignedTo !== undefined
+          ? { assignedTo: input.assignedTo.trim() }
+          : {}),
         ...(input.lastCheckedDate !== undefined
           ? { lastCheckedDate: input.lastCheckedDate.trim() }
           : {}),
         ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
         updatedAt: new Date(),
       })
-      .where(
-        and(eq(equipment.id, equipmentId), eq(equipment.ownerUid, ownerUid))
-      )
+      .where(eq(equipment.id, equipmentId))
       .returning();
 
-    if (!updated) {
-      throw new Error('Equipment record not found.');
-    }
-
     await db.insert(activityLogs).values({
-      ownerUid,
+      ownerUid: actorUid,
       branchId: updated.branchId,
       entityType: 'equipment',
       action: 'status_updated',
@@ -563,4 +662,116 @@ export async function updateEquipmentStatus(
   } catch (error) {
     wrapDbError('Failed to update equipment status', error);
   }
+}
+
+// --- MCP Connection Tokens (Admin-managed) ---
+export async function listMcpTokens() {
+  const rows = await db
+    .select({
+      id: mcpTokens.id,
+      label: mcpTokens.label,
+      tokenPrefix: mcpTokens.tokenPrefix,
+      permissions: mcpTokens.permissions,
+      createdByEmail: mcpTokens.createdByEmail,
+      isRevoked: mcpTokens.isRevoked,
+      lastUsedAt: mcpTokens.lastUsedAt,
+      createdAt: mcpTokens.createdAt,
+    })
+    .from(mcpTokens)
+    .orderBy(desc(mcpTokens.id));
+
+  return rows.map((r) => ({
+    ...r,
+    lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+export async function createMcpTokenRecord(input: {
+  label: string;
+  permissions: 'read' | 'read_write';
+  actorUid: string;
+  actorEmail: string;
+}) {
+  const cleanLabel = input.label.trim();
+  if (cleanLabel.length < 2) {
+    throw new Error('Connection label must be at least 2 characters.');
+  }
+  const { rawToken, prefix, hash } = generateMcpToken();
+  const safePerm = input.permissions === 'read_write' ? 'read_write' : 'read';
+
+  const [created] = await db
+    .insert(mcpTokens)
+    .values({
+      label: cleanLabel,
+      tokenPrefix: prefix,
+      tokenHash: hash,
+      permissions: safePerm,
+      createdByEmail: input.actorEmail,
+      isRevoked: false,
+    })
+    .returning();
+
+  await db.insert(activityLogs).values({
+    ownerUid: input.actorUid,
+    branchId: null,
+    entityType: 'mcp',
+    action: 'created',
+    summary: `Issued MCP connection token "${created.label}" (${created.permissions})`,
+    actorEmail: input.actorEmail,
+  });
+
+  return {
+    record: {
+      id: created.id,
+      label: created.label,
+      tokenPrefix: created.tokenPrefix,
+      permissions: created.permissions,
+      createdByEmail: created.createdByEmail,
+      isRevoked: created.isRevoked,
+      lastUsedAt: null,
+      createdAt: created.createdAt.toISOString(),
+    },
+    rawToken,
+  };
+}
+
+export async function revokeMcpToken(
+  tokenId: number,
+  actorUid: string,
+  actorEmail: string
+) {
+  const [updated] = await db
+    .update(mcpTokens)
+    .set({ isRevoked: true })
+    .where(eq(mcpTokens.id, tokenId))
+    .returning();
+  if (!updated) {
+    throw new Error('MCP token not found.');
+  }
+  await db.insert(activityLogs).values({
+    ownerUid: actorUid,
+    branchId: null,
+    entityType: 'mcp',
+    action: 'revoked',
+    summary: `Revoked MCP connection token "${updated.label}"`,
+    actorEmail,
+  });
+}
+
+export async function authenticateMcpToken(rawToken: string) {
+  const hash = hashMcpToken(rawToken);
+  const [row] = await db
+    .select()
+    .from(mcpTokens)
+    .where(and(eq(mcpTokens.tokenHash, hash), eq(mcpTokens.isRevoked, false)));
+
+  if (!row) return null;
+
+  await db
+    .update(mcpTokens)
+    .set({ lastUsedAt: new Date() })
+    .where(eq(mcpTokens.id, row.id));
+
+  return row;
 }

@@ -1,58 +1,82 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   ClipboardList,
+  FileSpreadsheet,
   LayoutDashboard,
   LogOut,
   Menu,
   Plus,
+  ShieldCheck,
   Users,
   Wrench,
   X,
 } from 'lucide-react';
-import { auth, googleAuthProvider } from './lib/firebase';
+import {
+  getCurrentFirebaseIdToken,
+  getWorkspaceAccessToken,
+  initFirebaseClient,
+  signInWithGoogleAndSheets,
+  signOutCompletely,
+  subscribeFirebaseAuth,
+} from './lib/firebase';
+import type {
+  CreatedSpreadsheetResult,
+  ExistingSpreadsheetInfo,
+} from './lib/sheetsApi';
 import { AuthScreen } from './components/AuthScreen';
 import { OverviewView, type NavTab } from './components/OverviewView';
 import { ExpensesInventoryView } from './components/ExpensesInventoryView';
 import { PayrollView } from './components/PayrollView';
 import { EquipmentView } from './components/EquipmentView';
 import { BranchesHistoryView } from './components/BranchesHistoryView';
+import { AdminConsoleView } from './components/AdminConsoleView';
+import { SpreadsheetModal } from './components/SpreadsheetModal';
 import {
   buildLedgerCsv,
   computeAutomatedReport,
-  formatCurrency,
-  type ActivityLogRecord,
   type AutomatedReportSummary,
-  type BranchRecord,
   type BranchType,
-  type EquipmentRecord,
+  type CategoryScope,
   type EquipmentStatus,
-  type ExpenseRecord,
-  type InventoryItemRecord,
+  type McpTokenRecord,
   type PaymentMethod,
-  type WorkerPaymentRecord,
+  type UserAccountRecord,
+  type UserRole,
   type WorkerPaymentStatus,
 } from './utils/ledger';
-import { INITIAL_SANDBOX_DATA, type WorkspaceSnapshot } from './utils/seedData';
+import { EMPTY_WORKSPACE, type WorkspaceSnapshot } from './utils/seedData';
+import {
+  buildWorkbookSheets,
+  buildXlsxWorkbookBytes,
+  type WorksheetData,
+} from './utils/spreadsheet';
+
+interface AuthBootstrapState {
+  adminInitialized: boolean;
+  designatedAdminEmail: string;
+  googleAuthEnabled: boolean;
+  backendReachable: boolean;
+}
 
 interface WorkspaceResponse extends WorkspaceSnapshot {
+  user: UserAccountRecord;
   report: AutomatedReportSummary;
 }
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [idToken, setIdToken] = useState<string | null>(null);
-  const [isSandboxMode, setIsSandboxMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  const [authStatus, setAuthStatus] = useState<AuthBootstrapState>({
+    adminInitialized: true,
+    designatedAdminEmail: '',
+    googleAuthEnabled: false,
+    backendReachable: true,
   });
+
+  // Session auth token kept strictly in React memory (never localStorage/sessionStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserAccountRecord | null>(null);
+  const [usingFirebaseAuth, setUsingFirebaseAuth] = useState(false);
 
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -63,44 +87,113 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [selectedBranchId, setSelectedBranchId] = useState<number | 'all'>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [spreadsheetModalOpen, setSpreadsheetModalOpen] = useState(false);
+  const [workspaceAccessToken, setWorkspaceAccessToken] = useState<string | null>(
+    () => getWorkspaceAccessToken()
+  );
 
-  const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(INITIAL_SANDBOX_DATA);
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(EMPTY_WORKSPACE);
   const [serverReport, setServerReport] = useState<AutomatedReportSummary | null>(
     null
   );
+  const hasLoadedWorkspaceRef = useRef(false);
+  const [adminUsers, setAdminUsers] = useState<UserAccountRecord[]>([]);
+  const [mcpTokens, setMcpTokens] = useState<McpTokenRecord[]>([]);
+
+  const fetchAuthBootstrap = useCallback(async () => {
+    try {
+      const res = await fetch('/api/auth/status');
+      if (!res.ok) {
+        setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+        return;
+      }
+      const data = await res.json();
+      setAuthStatus({
+        adminInitialized: Boolean(data.adminInitialized),
+        designatedAdminEmail: String(data.designatedAdminEmail || ''),
+        googleAuthEnabled: Boolean(data.googleAuthEnabled),
+        backendReachable: true,
+      });
+    } catch {
+      setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+    }
+  }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      if (firebaseUser) {
-        try {
-          const token = await firebaseUser.getIdToken();
-          setIdToken(token);
-          setIsSandboxMode(false);
-        } catch (err) {
-          console.error('Failed to acquire auth token:', err);
-          setIdToken(null);
-        }
+    let active = true;
+    let unsubscribeFirebase: () => void = () => {};
+
+    async function bootstrap() {
+      await fetchAuthBootstrap();
+      const firebaseReady = await initFirebaseClient();
+      if (!active) return;
+
+      if (firebaseReady) {
+        unsubscribeFirebase = subscribeFirebaseAuth(async (firebaseUser) => {
+          if (!active) return;
+          if (!firebaseUser) {
+            setUsingFirebaseAuth(false);
+            setAuthReady(true);
+            return;
+          }
+          try {
+            const idToken = await firebaseUser.getIdToken();
+            const res = await fetch('/api/auth/me', {
+              headers: { Authorization: `Bearer ${idToken}` },
+            });
+            const payload = await res.json().catch(() => ({}));
+            if (!res.ok || !payload.user) {
+              await signOutCompletely();
+              setCurrentUser(null);
+              setSessionToken(null);
+              setUsingFirebaseAuth(false);
+              setAuthError(
+                payload.error ||
+                  'Access denied. Your account must be created by an administrator.'
+              );
+            } else {
+              setSessionToken(idToken);
+              setCurrentUser(payload.user);
+              setUsingFirebaseAuth(true);
+              setAuthError(null);
+            }
+          } catch {
+            // Keep existing state if backend unreachable
+          } finally {
+            if (active) setAuthReady(true);
+          }
+        });
       } else {
-        setIdToken(null);
+        setAuthReady(true);
       }
-      setAuthReady(true);
-    });
-    return unsubscribe;
-  }, []);
+    }
+
+    bootstrap();
+
+    return () => {
+      active = false;
+      unsubscribeFirebase();
+    };
+  }, [fetchAuthBootstrap]);
 
   const authorizedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
-      const currentUser = auth.currentUser;
-      const freshToken = currentUser ? await currentUser.getIdToken() : idToken;
-      if (!freshToken) {
+      let tokenToUse = sessionToken;
+      if (usingFirebaseAuth) {
+        const freshFirebaseToken = await getCurrentFirebaseIdToken();
+        if (freshFirebaseToken) {
+          tokenToUse = freshFirebaseToken;
+        }
+      }
+      if (!tokenToUse) {
         throw new Error('Authentication session expired. Please sign in again.');
       }
+
       const res = await fetch(url, {
         ...options,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${freshToken}`,
+          Authorization: `Bearer ${tokenToUse}`,
           ...(options.headers || {}),
         },
       });
@@ -110,17 +203,20 @@ export default function App() {
       }
       return data;
     },
-    [idToken]
+    [sessionToken, usingFirebaseAuth]
   );
 
   const loadWorkspace = useCallback(async () => {
-    if (!user || !idToken) return;
-    setIsLoadingWorkspace(true);
+    if (!currentUser || !sessionToken) return;
+    if (!hasLoadedWorkspaceRef.current) {
+      setIsLoadingWorkspace(true);
+    }
     setWorkspaceError(null);
     try {
       const data: WorkspaceResponse = await authorizedFetch('/api/workspace');
       setWorkspace({
         branches: data.branches,
+        categories: data.categories || [],
         inventory: data.inventory,
         expenses: data.expenses,
         workerPayments: data.workerPayments,
@@ -128,101 +224,158 @@ export default function App() {
         activityLogs: data.activityLogs,
       });
       setServerReport(data.report);
+      hasLoadedWorkspaceRef.current = true;
+      if (data.user) {
+        setCurrentUser(data.user);
+      }
+
+      if (data.user?.role === 'admin') {
+        const [usersRes, mcpRes] = await Promise.all([
+          authorizedFetch('/api/admin/users').catch(() => ({ users: [] })),
+          authorizedFetch('/api/admin/mcp-tokens').catch(() => ({ tokens: [] })),
+        ]);
+        setAdminUsers(usersRes.users || []);
+        setMcpTokens(mcpRes.tokens || []);
+      }
     } catch (err: any) {
       setWorkspaceError(err?.message || 'Unable to load workspace data.');
     } finally {
       setIsLoadingWorkspace(false);
     }
-  }, [user, idToken, authorizedFetch]);
+  }, [currentUser?.id, sessionToken, authorizedFetch]);
 
   useEffect(() => {
-    if (user && idToken) {
+    if (currentUser && sessionToken) {
       loadWorkspace();
     }
-  }, [user, idToken, loadWorkspace]);
+  }, [currentUser?.id, sessionToken, loadWorkspace]);
 
-  async function handleGoogleSignIn() {
+  async function handlePasswordLogin(email: string, password: string) {
     setAuthError(null);
     setIsSigningIn(true);
     try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      const token = await cred.user.getIdToken();
-      setIdToken(token);
-      setIsSandboxMode(false);
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token || !data.user) {
+        throw new Error(data.error || 'Invalid email or password.');
+      }
+      setUsingFirebaseAuth(false);
+      setSessionToken(data.token);
+      setCurrentUser(data.user);
+      setActiveTab('overview');
     } catch (err: any) {
-      setAuthError(err?.message || 'Google sign-in was canceled or blocked.');
+      setAuthError(err?.message || 'Unable to sign in.');
     } finally {
       setIsSigningIn(false);
     }
   }
 
-  async function handleSignOut() {
-    if (user) {
-      await signOut(auth);
-      setIdToken(null);
+  async function handleBootstrapAdmin(input: {
+    email: string;
+    displayName: string;
+    password: string;
+  }) {
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      const res = await fetch('/api/auth/bootstrap-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token || !data.user) {
+        throw new Error(data.error || 'Unable to initialize admin account.');
+      }
+      setAuthStatus((prev) => ({ ...prev, adminInitialized: true }));
+      setUsingFirebaseAuth(false);
+      setSessionToken(data.token);
+      setCurrentUser(data.user);
+      setActiveTab('overview');
+    } catch (err: any) {
+      setAuthError(err?.message || 'Unable to initialize admin account.');
+    } finally {
+      setIsSigningIn(false);
     }
-    setIsSandboxMode(false);
-    setWorkspace(INITIAL_SANDBOX_DATA);
+  }
+
+  async function handleGoogleSignIn() {
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      const { user: signedInUser, accessToken } = await signInWithGoogleAndSheets();
+      const idToken = await signedInUser.getIdToken();
+      const res = await fetch('/api/auth/me', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.user) {
+        await signOutCompletely();
+        throw new Error(
+          data.error ||
+            'Access denied. Only administrator-provisioned accounts may sign in.'
+        );
+      }
+      if (accessToken) {
+        setWorkspaceAccessToken(accessToken);
+      }
+      setUsingFirebaseAuth(true);
+      setSessionToken(idToken);
+      setCurrentUser(data.user);
+      setActiveTab('overview');
+    } catch (err: any) {
+      setAuthError(err?.message || 'Google sign-in was canceled or denied.');
+    } finally {
+      setIsSigningIn(false);
+    }
+  }
+
+  async function handleConnectGoogleSheets(): Promise<string | null> {
+    const { accessToken } = await signInWithGoogleAndSheets();
+    if (accessToken) {
+      setWorkspaceAccessToken(accessToken);
+    }
+    return accessToken;
+  }
+
+  async function handleSignOut() {
+    await signOutCompletely();
+    setUsingFirebaseAuth(false);
+    setSessionToken(null);
+    setCurrentUser(null);
+    setWorkspaceAccessToken(null);
+    setWorkspace(EMPTY_WORKSPACE);
     setServerReport(null);
+    hasLoadedWorkspaceRef.current = false;
+    setAdminUsers([]);
+    setMcpTokens([]);
     setSelectedBranchId('all');
     setActiveTab('overview');
+    setAuthError(null);
+    await fetchAuthBootstrap();
   }
 
-  function appendSandboxLog(
-    prev: WorkspaceSnapshot,
-    branchId: number | null,
-    entityType: string,
-    action: string,
-    summary: string
-  ): ActivityLogRecord[] {
-    const nextId =
-      prev.activityLogs.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-    const newLog: ActivityLogRecord = {
-      id: nextId,
-      branchId,
-      entityType,
-      action,
-      summary,
-      actorEmail: 'demo.manager@branchledger.ph',
-      createdAt: new Date().toISOString(),
-    };
-    return [newLog, ...prev.activityLogs];
-  }
-
+  // --- CRUD Handlers ---
   async function handleAddBranch(payload: {
     name: string;
     type: BranchType;
     location: string;
     managerName: string;
   }) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const nextId =
-          prev.branches.reduce((max, b) => Math.max(max, b.id), 0) + 1;
-        const created: BranchRecord = {
-          id: nextId,
-          ...payload,
-          isActive: true,
-        };
-        return {
-          ...prev,
-          branches: [...prev.branches, created],
-          activityLogs: appendSandboxLog(
-            prev,
-            nextId,
-            'branch',
-            'created',
-            `Added branch "${created.name}" (${created.type}) at ${created.location}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch('/api/branches', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    await loadWorkspace();
+  }
+
+  async function handleDeleteBranch(id: number) {
+    await authorizedFetch(`/api/branches/${id}`, { method: 'DELETE' });
+    if (selectedBranchId === id) setSelectedBranchId('all');
     await loadWorkspace();
   }
 
@@ -235,30 +388,6 @@ export default function App() {
     paymentMethod: PaymentMethod;
     referenceNo: string;
   }) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const nextId =
-          prev.expenses.reduce((max, e) => Math.max(max, e.id), 0) + 1;
-        const created: ExpenseRecord = {
-          id: nextId,
-          ...payload,
-          createdByEmail: 'demo.manager@branchledger.ph',
-        };
-        return {
-          ...prev,
-          expenses: [created, ...prev.expenses],
-          activityLogs: appendSandboxLog(
-            prev,
-            payload.branchId,
-            'expense',
-            'created',
-            `Logged ${formatCurrency(payload.amount)} (${payload.paymentMethod.toUpperCase()}) expense: ${payload.description}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch('/api/expenses', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -267,24 +396,6 @@ export default function App() {
   }
 
   async function handleDeleteExpense(id: number) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const target = prev.expenses.find((e) => e.id === id);
-        return {
-          ...prev,
-          expenses: prev.expenses.filter((e) => e.id !== id),
-          activityLogs: appendSandboxLog(
-            prev,
-            target?.branchId ?? null,
-            'expense',
-            'deleted',
-            `Removed expense entry: ${target?.description || id}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch(`/api/expenses/${id}`, { method: 'DELETE' });
     await loadWorkspace();
   }
@@ -299,30 +410,6 @@ export default function App() {
     reorderLevel: number;
     unitCost: number;
   }) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const nextId =
-          prev.inventory.reduce((max, i) => Math.max(max, i.id), 0) + 1;
-        const created: InventoryItemRecord = {
-          id: nextId,
-          ...payload,
-          sku: payload.sku.toUpperCase(),
-        };
-        return {
-          ...prev,
-          inventory: [created, ...prev.inventory],
-          activityLogs: appendSandboxLog(
-            prev,
-            payload.branchId,
-            'inventory',
-            'created',
-            `Added inventory SKU ${created.sku} (${created.name}) — ${created.quantity} ${created.unit}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch('/api/inventory', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -331,30 +418,15 @@ export default function App() {
   }
 
   async function handleAdjustInventory(id: number, newQuantity: number) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const target = prev.inventory.find((i) => i.id === id);
-        return {
-          ...prev,
-          inventory: prev.inventory.map((i) =>
-            i.id === id ? { ...i, quantity: Math.max(0, newQuantity) } : i
-          ),
-          activityLogs: appendSandboxLog(
-            prev,
-            target?.branchId ?? null,
-            'inventory',
-            'stock_adjusted',
-            `Adjusted ${target?.sku || ''} (${target?.name || ''}) stock to ${newQuantity}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch(`/api/inventory/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ quantity: newQuantity }),
     });
+    await loadWorkspace();
+  }
+
+  async function handleDeleteInventoryItem(id: number) {
+    await authorizedFetch(`/api/inventory/${id}`, { method: 'DELETE' });
     await loadWorkspace();
   }
 
@@ -369,29 +441,6 @@ export default function App() {
     status: WorkerPaymentStatus;
     notes: string;
   }) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const nextId =
-          prev.workerPayments.reduce((max, p) => Math.max(max, p.id), 0) + 1;
-        const created: WorkerPaymentRecord = {
-          id: nextId,
-          ...payload,
-        };
-        return {
-          ...prev,
-          workerPayments: [created, ...prev.workerPayments],
-          activityLogs: appendSandboxLog(
-            prev,
-            payload.branchId,
-            'worker_payment',
-            'created',
-            `Recorded ${formatCurrency(payload.amount)} (${payload.paymentMethod.toUpperCase()}) worker payment for ${payload.workerName}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch('/api/worker-payments', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -403,26 +452,6 @@ export default function App() {
     id: number,
     nextStatus: WorkerPaymentStatus
   ) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const target = prev.workerPayments.find((p) => p.id === id);
-        return {
-          ...prev,
-          workerPayments: prev.workerPayments.map((p) =>
-            p.id === id ? { ...p, status: nextStatus } : p
-          ),
-          activityLogs: appendSandboxLog(
-            prev,
-            target?.branchId ?? null,
-            'worker_payment',
-            'status_updated',
-            `Marked payroll for ${target?.workerName || id} as ${nextStatus}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch(`/api/worker-payments/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ status: nextStatus }),
@@ -440,29 +469,6 @@ export default function App() {
     lastCheckedDate: string;
     notes: string;
   }) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const nextId =
-          prev.equipment.reduce((max, eq) => Math.max(max, eq.id), 0) + 1;
-        const created: EquipmentRecord = {
-          id: nextId,
-          ...payload,
-        };
-        return {
-          ...prev,
-          equipment: [created, ...prev.equipment],
-          activityLogs: appendSandboxLog(
-            prev,
-            payload.branchId,
-            'equipment',
-            'created',
-            `Registered equipment ${created.assetCode} (${created.name})`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch('/api/equipment', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -474,26 +480,6 @@ export default function App() {
     id: number,
     nextStatus: EquipmentStatus
   ) {
-    if (isSandboxMode && !user) {
-      setWorkspace((prev) => {
-        const target = prev.equipment.find((eq) => eq.id === id);
-        return {
-          ...prev,
-          equipment: prev.equipment.map((eq) =>
-            eq.id === id ? { ...eq, status: nextStatus } : eq
-          ),
-          activityLogs: appendSandboxLog(
-            prev,
-            target?.branchId ?? null,
-            'equipment',
-            'status_updated',
-            `Updated ${target?.assetCode || ''} (${target?.name || ''}) status to ${nextStatus}`
-          ),
-        };
-      });
-      return;
-    }
-
     await authorizedFetch(`/api/equipment/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ status: nextStatus }),
@@ -501,7 +487,104 @@ export default function App() {
     await loadWorkspace();
   }
 
-  // Filter workspace data by active branch
+  // --- Admin Console Handlers ---
+  async function handleCreateUser(payload: {
+    email: string;
+    displayName: string;
+    role: UserRole;
+    password: string;
+    assignedBranchId: number | null;
+  }) {
+    await authorizedFetch('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace();
+  }
+
+  async function handleToggleUserActive(userId: number, isActive: boolean) {
+    await authorizedFetch(`/api/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    });
+    await loadWorkspace();
+  }
+
+  async function handleDeleteUser(userId: number) {
+    await authorizedFetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
+    await loadWorkspace();
+  }
+
+  async function handleCreateCategory(payload: {
+    name: string;
+    scope: CategoryScope;
+  }) {
+    await authorizedFetch('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace();
+  }
+
+  async function handleDeleteCategory(id: number) {
+    await authorizedFetch(`/api/categories/${id}`, { method: 'DELETE' });
+    await loadWorkspace();
+  }
+
+  async function handleCreateMcpToken(payload: {
+    label: string;
+    permissions: 'read' | 'read_write';
+  }): Promise<string> {
+    const res = await authorizedFetch('/api/admin/mcp-tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace();
+    return res.rawToken;
+  }
+
+  async function handleRevokeMcpToken(id: number) {
+    await authorizedFetch(`/api/admin/mcp-tokens/${id}`, { method: 'DELETE' });
+    await loadWorkspace();
+  }
+
+  // --- Google Sheets Proxy Callbacks ---
+  async function handleProxyCreateSheet(
+    title: string,
+    sheets: WorksheetData[],
+    googleAccessToken: string
+  ): Promise<CreatedSpreadsheetResult> {
+    return authorizedFetch('/api/sheets/create', {
+      method: 'POST',
+      headers: { 'X-Google-Access-Token': googleAccessToken },
+      body: JSON.stringify({ title, sheets }),
+    });
+  }
+
+  async function handleProxyInspectSheet(
+    spreadsheetId: string,
+    googleAccessToken: string
+  ): Promise<ExistingSpreadsheetInfo> {
+    return authorizedFetch('/api/sheets/inspect', {
+      method: 'POST',
+      headers: { 'X-Google-Access-Token': googleAccessToken },
+      body: JSON.stringify({ spreadsheetId }),
+    });
+  }
+
+  async function handleProxySyncSheet(
+    existing: ExistingSpreadsheetInfo,
+    sheets: WorksheetData[],
+    googleAccessToken: string
+  ): Promise<CreatedSpreadsheetResult> {
+    return authorizedFetch('/api/sheets/sync', {
+      method: 'POST',
+      headers: { 'X-Google-Access-Token': googleAccessToken },
+      body: JSON.stringify({ existing, sheets }),
+    });
+  }
+
+  // --- Hooks (always called unconditionally before any return) ---
   const scopedBranches = useMemo(
     () =>
       selectedBranchId === 'all'
@@ -551,7 +634,7 @@ export default function App() {
   );
 
   const activeReport = useMemo(() => {
-    if (selectedBranchId === 'all' && user && serverReport) {
+    if (selectedBranchId === 'all' && serverReport) {
       return serverReport;
     }
     return computeAutomatedReport({
@@ -560,14 +643,10 @@ export default function App() {
       expenses: scopedExpenses,
       workerPayments: scopedPayroll,
       equipment: scopedEquipment,
-      engineLabel:
-        user && serverReport
-          ? serverReport.engine
-          : 'Client Sample Report Engine',
+      engineLabel: serverReport?.engine || 'Automated Ledger Engine',
     });
   }, [
     selectedBranchId,
-    user,
     serverReport,
     scopedBranches,
     scopedInventory,
@@ -576,11 +655,41 @@ export default function App() {
     scopedEquipment,
   ]);
 
+  const activeBranchName =
+    selectedBranchId === 'all'
+      ? 'All Branches'
+      : workspace.branches.find((b) => b.id === selectedBranchId)?.name ||
+        'Branch';
+
+  const workbookSheets = useMemo(
+    () =>
+      buildWorkbookSheets({
+        scopeName: activeBranchName,
+        report: activeReport,
+        branches: scopedBranches,
+        expenses: scopedExpenses,
+        workerPayments: scopedPayroll,
+        inventory: scopedInventory,
+        equipment: scopedEquipment,
+        activityLogs: scopedLogs,
+      }),
+    [
+      activeBranchName,
+      activeReport,
+      scopedBranches,
+      scopedExpenses,
+      scopedPayroll,
+      scopedInventory,
+      scopedEquipment,
+      scopedLogs,
+    ]
+  );
+
   async function handleExportCsv() {
     setIsExporting(true);
     try {
       let csvText = '';
-      if (user && idToken) {
+      if (sessionToken) {
         const res = await authorizedFetch('/api/reports/export', {
           method: 'POST',
           body: JSON.stringify({
@@ -614,30 +723,50 @@ export default function App() {
     }
   }
 
+  function handleDownloadXlsx() {
+    const bytes = buildXlsxWorkbookBytes(workbookSheets);
+    const copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    const blob = new Blob([copy.buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `branchledger-${activeBranchName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm text-slate-500">Loading workspace...</div>
+      <div className="min-h-screen bg-zinc-50 flex items-center justify-center">
+        <div className="text-sm text-zinc-500">Loading workspace...</div>
       </div>
     );
   }
 
-  if (!user && !isSandboxMode) {
+  if (!currentUser || !sessionToken) {
     return (
       <AuthScreen
-        onGoogleSignIn={handleGoogleSignIn}
-        onEnterSandbox={() => setIsSandboxMode(true)}
+        adminInitialized={authStatus.adminInitialized}
+        designatedAdminEmail={authStatus.designatedAdminEmail}
+        googleAuthEnabled={authStatus.googleAuthEnabled}
+        backendReachable={authStatus.backendReachable}
         isSigningIn={isSigningIn}
         errorMessage={authError}
+        onPasswordLogin={handlePasswordLogin}
+        onBootstrapAdmin={handleBootstrapAdmin}
+        onGoogleSignIn={handleGoogleSignIn}
       />
     );
   }
 
-  const activeBranchName =
-    selectedBranchId === 'all'
-      ? 'All Branches'
-      : workspace.branches.find((b) => b.id === selectedBranchId)?.name ||
-        'Branch';
+  const isAdmin = currentUser.role === 'admin';
 
   const navItems: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -645,6 +774,9 @@ export default function App() {
     { id: 'payroll', label: 'Worker Payroll', icon: Users },
     { id: 'equipment', label: 'Equipment Status', icon: Wrench },
     { id: 'branches', label: 'Branches & History', icon: Building2 },
+    ...(isAdmin
+      ? [{ id: 'admin' as NavTab, label: 'Admin Console', icon: ShieldCheck }]
+      : []),
   ];
 
   const activeNavLabel =
@@ -654,14 +786,14 @@ export default function App() {
     <div className="flex flex-col h-full justify-between p-4">
       <div className="space-y-6">
         <div className="px-2 pt-1 flex items-center justify-between">
-          <span className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap">
+          <span className="text-base font-bold tracking-tight text-zinc-950 font-display whitespace-nowrap">
             BranchLedger
           </span>
           <button
             type="button"
             aria-label="Close navigation menu"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+            className="lg:hidden p-1.5 text-zinc-500 hover:text-zinc-950 rounded cursor-pointer"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -671,7 +803,7 @@ export default function App() {
         <div className="space-y-1.5">
           <label
             htmlFor="sidebar-branch-select"
-            className="block px-2 text-xs font-medium text-slate-500"
+            className="block px-2 text-xs font-medium text-zinc-500"
           >
             Active Branch Scope
           </label>
@@ -683,7 +815,7 @@ export default function App() {
               setSelectedBranchId(val === 'all' ? 'all' : Number(val));
               setMobileMenuOpen(false);
             }}
-            className="w-full h-10 px-3 text-sm font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600 cursor-pointer"
+            className="w-full h-9 px-3 text-sm font-medium bg-zinc-50 border border-zinc-200 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900 cursor-pointer"
           >
             <option value="all">
               All Branches ({workspace.branches.length})
@@ -710,10 +842,10 @@ export default function App() {
                   setMobileMenuOpen(false);
                 }}
                 aria-current={isActive ? 'page' : undefined}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                   isActive
-                    ? 'bg-teal-50 text-teal-800'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    ? 'bg-zinc-900 text-white'
+                    : 'text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -725,42 +857,32 @@ export default function App() {
       </div>
 
       {/* User Account Footer */}
-      <div className="pt-4 border-t border-slate-200 space-y-3">
+      <div className="pt-4 border-t border-zinc-200 space-y-3">
         <div className="px-2 space-y-0.5">
-          <p className="text-xs font-medium text-slate-900 truncate">
-            {user ? user.displayName || user.email : 'Sample Workspace'}
+          <p className="text-xs font-semibold text-zinc-950 truncate">
+            {currentUser.displayName}
           </p>
-          <p className="text-xs text-slate-500 truncate">
-            {user ? user.email : 'Local preview mode'}
+          <p className="text-xs text-zinc-500 truncate">{currentUser.email}</p>
+          <p className="text-[11px] font-medium text-zinc-500 uppercase tracking-wider">
+            {currentUser.role}
           </p>
         </div>
-        {user ? (
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Sign out</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={isSigningIn}
-            className="w-full px-3 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-          >
-            {isSigningIn ? 'Signing in...' : 'Sign in with Google'}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-md transition-colors cursor-pointer"
+        >
+          <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Sign out</span>
+        </button>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-zinc-50 flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
+      <aside className="hidden lg:block w-64 shrink-0 bg-white border-r border-zinc-200 sticky top-0 h-screen">
         {sidebarContent}
       </aside>
 
@@ -768,11 +890,11 @@ export default function App() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-zinc-950/40"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative w-72 max-w-[85vw] bg-white h-full border-r border-slate-200 z-10">
+          <aside className="relative w-72 max-w-[85vw] bg-white h-full border-r border-zinc-200 z-10">
             {sidebarContent}
           </aside>
         </div>
@@ -780,75 +902,72 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="h-14 bg-white border-b border-zinc-200 px-4 sm:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               aria-label="Open navigation menu"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg border border-slate-200 cursor-pointer"
+              className="lg:hidden p-2 text-zinc-600 hover:text-zinc-950 rounded-md border border-zinc-200 cursor-pointer"
             >
               <Menu className="w-4 h-4" aria-hidden="true" />
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 hidden md:inline whitespace-nowrap">
+              <span className="text-zinc-500 hidden md:inline whitespace-nowrap">
                 Operations
               </span>
-              <span className="text-slate-300 hidden md:inline" aria-hidden="true">
+              <span className="text-zinc-300 hidden md:inline" aria-hidden="true">
                 /
               </span>
-              <span className="text-slate-700 font-medium hidden sm:inline truncate max-w-[180px]">
+              <span className="text-zinc-700 font-medium hidden sm:inline truncate max-w-[180px]">
                 {activeBranchName}
               </span>
-              <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
+              <span className="text-zinc-300 hidden sm:inline" aria-hidden="true">
                 /
               </span>
-              <span className="text-slate-900 font-semibold truncate">
+              <span className="text-zinc-950 font-semibold truncate">
                 {activeNavLabel}
               </span>
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              aria-label="Spreadsheets"
+              title="Spreadsheets export & Google Sheets sync"
+              onClick={() => setSpreadsheetModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-zinc-800 bg-white border border-zinc-300 rounded-md hover:bg-zinc-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-zinc-700" aria-hidden="true" />
+              <span className="hidden sm:inline">Spreadsheets</span>
+            </button>
             {activeTab !== 'expenses' && (
               <button
                 type="button"
                 onClick={() => setActiveTab('expenses')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-zinc-900 rounded-md hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Record Expense</span>
+                <span>
+                  <span className="hidden sm:inline">Record </span>Expense
+                </span>
               </button>
             )}
           </div>
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {!user && isSandboxMode && (
-            <div className="bg-slate-900 text-white rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
-              <span>
-                You are previewing the Sample Workspace. Sign in with Google to persist records across branches in PostgreSQL.
-              </span>
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                className="px-3 py-1.5 font-semibold bg-teal-600 hover:bg-teal-500 text-white rounded-md whitespace-nowrap self-start sm:self-auto cursor-pointer"
-              >
-                Sign in to Sync
-              </button>
-            </div>
-          )}
-
           {workspaceError && (
             <div
               role="alert"
-              className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 flex items-center justify-between gap-4"
+              className="p-4 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-4"
             >
               <span>{workspaceError}</span>
               <button
                 type="button"
                 onClick={() => setWorkspaceError(null)}
-                className="text-xs font-medium underline cursor-pointer"
+                className="font-medium underline cursor-pointer"
               >
                 Dismiss
               </button>
@@ -861,11 +980,11 @@ export default function App() {
                 {[1, 2, 3, 4].map((idx) => (
                   <div
                     key={idx}
-                    className="h-28 bg-white border border-slate-200 rounded-lg animate-pulse"
+                    className="h-28 bg-white border border-zinc-200 rounded-lg animate-pulse"
                   />
                 ))}
               </div>
-              <div className="h-64 bg-white border border-slate-200 rounded-lg animate-pulse" />
+              <div className="h-64 bg-white border border-zinc-200 rounded-lg animate-pulse" />
             </div>
           ) : (
             <>
@@ -875,22 +994,28 @@ export default function App() {
                   branches={workspace.branches}
                   activityLogs={scopedLogs}
                   activeBranchName={activeBranchName}
+                  isAdmin={isAdmin}
+                  categoriesCount={workspace.categories.length}
                   onNavigate={setActiveTab}
-                  onExportCsv={handleExportCsv}
-                  isExporting={isExporting}
+                  onDownloadXlsx={handleDownloadXlsx}
+                  onOpenSpreadsheets={() => setSpreadsheetModalOpen(true)}
                 />
               )}
 
               {activeTab === 'expenses' && (
                 <ExpensesInventoryView
                   branches={workspace.branches}
+                  categories={workspace.categories}
                   selectedBranchId={selectedBranchId}
                   expenses={scopedExpenses}
                   inventory={scopedInventory}
+                  isAdmin={isAdmin}
+                  onNavigate={setActiveTab}
                   onAddExpense={handleAddExpense}
                   onDeleteExpense={handleDeleteExpense}
                   onAddInventoryItem={handleAddInventoryItem}
                   onAdjustInventory={handleAdjustInventory}
+                  onDeleteInventoryItem={handleDeleteInventoryItem}
                 />
               )}
 
@@ -899,6 +1024,8 @@ export default function App() {
                   branches={workspace.branches}
                   selectedBranchId={selectedBranchId}
                   workerPayments={scopedPayroll}
+                  isAdmin={isAdmin}
+                  onNavigate={setActiveTab}
                   onAddWorkerPayment={handleAddWorkerPayment}
                   onTogglePaymentStatus={handleTogglePaymentStatus}
                 />
@@ -907,8 +1034,11 @@ export default function App() {
               {activeTab === 'equipment' && (
                 <EquipmentView
                   branches={workspace.branches}
+                  categories={workspace.categories}
                   selectedBranchId={selectedBranchId}
                   equipment={scopedEquipment}
+                  isAdmin={isAdmin}
+                  onNavigate={setActiveTab}
                   onAddEquipment={handleAddEquipment}
                   onUpdateEquipmentStatus={handleUpdateEquipmentStatus}
                 />
@@ -919,19 +1049,54 @@ export default function App() {
                   branches={workspace.branches}
                   activityLogs={scopedLogs}
                   report={activeReport}
+                  isAdmin={isAdmin}
                   onAddBranch={handleAddBranch}
+                  onDeleteBranch={handleDeleteBranch}
                   onSelectBranch={(bid) => {
                     setSelectedBranchId(bid);
                     setActiveTab('overview');
                   }}
-                  onExportCsv={handleExportCsv}
-                  isExporting={isExporting}
+                  onDownloadXlsx={handleDownloadXlsx}
+                  onOpenSpreadsheets={() => setSpreadsheetModalOpen(true)}
+                />
+              )}
+
+              {activeTab === 'admin' && isAdmin && (
+                <AdminConsoleView
+                  currentUserId={currentUser.id}
+                  users={adminUsers}
+                  branches={workspace.branches}
+                  categories={workspace.categories}
+                  mcpTokens={mcpTokens}
+                  onCreateUser={handleCreateUser}
+                  onToggleUserActive={handleToggleUserActive}
+                  onDeleteUser={handleDeleteUser}
+                  onCreateCategory={handleCreateCategory}
+                  onDeleteCategory={handleDeleteCategory}
+                  onCreateMcpToken={handleCreateMcpToken}
+                  onRevokeMcpToken={handleRevokeMcpToken}
                 />
               )}
             </>
           )}
         </main>
       </div>
+
+      <SpreadsheetModal
+        isOpen={spreadsheetModalOpen}
+        onClose={() => setSpreadsheetModalOpen(false)}
+        scopeName={activeBranchName}
+        sheets={workbookSheets}
+        workspaceAccessToken={workspaceAccessToken}
+        googleAuthEnabled={authStatus.googleAuthEnabled}
+        onConnectGoogleSheets={handleConnectGoogleSheets}
+        onProxyCreateSheet={handleProxyCreateSheet}
+        onProxyInspectSheet={handleProxyInspectSheet}
+        onProxySyncSheet={handleProxySyncSheet}
+        onDownloadXlsx={handleDownloadXlsx}
+        onDownloadCsv={handleExportCsv}
+        isExportingCsv={isExporting}
+      />
     </div>
   );
 }

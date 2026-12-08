@@ -6,16 +6,21 @@ import {
   validateExpenseInput,
   validateInventoryInput,
   type BranchRecord,
+  type CategoryRecord,
   type ExpenseRecord,
   type InventoryItemRecord,
   type PaymentMethod,
 } from '../utils/ledger';
+import type { NavTab } from './OverviewView';
 
 interface ExpensesInventoryViewProps {
   branches: BranchRecord[];
+  categories: CategoryRecord[];
   selectedBranchId: number | 'all';
   expenses: ExpenseRecord[];
   inventory: InventoryItemRecord[];
+  isAdmin: boolean;
+  onNavigate: (tab: NavTab) => void;
   onAddExpense: (payload: {
     branchId: number;
     expenseDate: string;
@@ -37,29 +42,36 @@ interface ExpensesInventoryViewProps {
     unitCost: number;
   }) => Promise<void>;
   onAdjustInventory: (id: number, newQuantity: number) => Promise<void>;
+  onDeleteInventoryItem: (id: number) => Promise<void>;
 }
 
 export function ExpensesInventoryView({
   branches,
+  categories,
   selectedBranchId,
   expenses,
   inventory,
+  isAdmin,
+  onNavigate,
   onAddExpense,
   onDeleteExpense,
   onAddInventoryItem,
   onAdjustInventory,
+  onDeleteInventoryItem,
 }: ExpensesInventoryViewProps) {
   const [subTab, setSubTab] = useState<'expenses' | 'inventory'>('expenses');
   const [searchQuery, setSearchQuery] = useState('');
   const [methodFilter, setMethodFilter] = useState<'all' | PaymentMethod>('all');
 
-  const defaultBranchId =
-    selectedBranchId !== 'all' ? selectedBranchId : branches[0]?.id || 1;
+  const expenseCategories = categories.filter((c) => c.scope === 'expense');
+  const inventoryCategories = categories.filter((c) => c.scope === 'inventory');
 
   // Expense form state
-  const [expBranchId, setExpBranchId] = useState<number>(defaultBranchId);
-  const [expDate, setExpDate] = useState('2026-12-08');
-  const [expCategory, setExpCategory] = useState('Materials Purchase');
+  const [expBranchId, setExpBranchId] = useState<number>(0);
+  const [expDate, setExpDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [expCategory, setExpCategory] = useState('');
   const [expDescription, setExpDescription] = useState('');
   const [expAmount, setExpAmount] = useState('');
   const [expMethod, setExpMethod] = useState<PaymentMethod>('cash');
@@ -67,12 +79,12 @@ export function ExpensesInventoryView({
   const [expError, setExpError] = useState<string | null>(null);
   const [isSubmittingExp, setIsSubmittingExp] = useState(false);
 
-  // Inventory form state
-  const [invBranchId, setInvBranchId] = useState<number>(defaultBranchId);
+  // Inventory form state (Admin only)
+  const [invBranchId, setInvBranchId] = useState<number>(0);
   const [invSku, setInvSku] = useState('');
   const [invName, setInvName] = useState('');
-  const [invCategory, setInvCategory] = useState('Building Supplies');
-  const [invQty, setInvQty] = useState('10');
+  const [invCategory, setInvCategory] = useState('');
+  const [invQty, setInvQty] = useState('0');
   const [invUnit, setInvUnit] = useState('pcs');
   const [invReorder, setInvReorder] = useState('5');
   const [invCost, setInvCost] = useState('0');
@@ -82,9 +94,28 @@ export function ExpensesInventoryView({
   const branchMap = new Map(branches.map((b) => [b.id, b.name]));
 
   const effectiveExpBranchId =
-    selectedBranchId !== 'all' ? selectedBranchId : expBranchId;
+    selectedBranchId !== 'all'
+      ? selectedBranchId
+      : branches.some((b) => b.id === expBranchId)
+      ? expBranchId
+      : branches[0]?.id || 0;
+
   const effectiveInvBranchId =
-    selectedBranchId !== 'all' ? selectedBranchId : invBranchId;
+    selectedBranchId !== 'all'
+      ? selectedBranchId
+      : branches.some((b) => b.id === invBranchId)
+      ? invBranchId
+      : branches[0]?.id || 0;
+
+  const effectiveExpCategory = expenseCategories.some((c) => c.name === expCategory)
+    ? expCategory
+    : expenseCategories[0]?.name || '';
+
+  const effectiveInvCategory = inventoryCategories.some(
+    (c) => c.name === invCategory
+  )
+    ? invCategory
+    : inventoryCategories[0]?.name || '';
 
   const filteredExpenses = expenses.filter((exp) => {
     if (methodFilter !== 'all' && exp.paymentMethod !== methodFilter) return false;
@@ -116,7 +147,7 @@ export function ExpensesInventoryView({
     const err = validateExpenseInput({
       branchId: effectiveExpBranchId,
       expenseDate: expDate,
-      category: expCategory,
+      category: effectiveExpCategory,
       description: expDescription,
       amount: amountNum,
       paymentMethod: expMethod,
@@ -131,7 +162,7 @@ export function ExpensesInventoryView({
       await onAddExpense({
         branchId: effectiveExpBranchId,
         expenseDate: expDate,
-        category: expCategory.trim(),
+        category: effectiveExpCategory.trim(),
         description: expDescription.trim(),
         amount: amountNum,
         paymentMethod: expMethod,
@@ -157,7 +188,7 @@ export function ExpensesInventoryView({
       branchId: effectiveInvBranchId,
       sku: invSku,
       name: invName,
-      category: invCategory,
+      category: effectiveInvCategory,
       quantity: qtyNum,
       unitCost: costNum,
     });
@@ -172,7 +203,7 @@ export function ExpensesInventoryView({
         branchId: effectiveInvBranchId,
         sku: invSku.trim(),
         name: invName.trim(),
-        category: invCategory.trim(),
+        category: effectiveInvCategory.trim(),
         quantity: qtyNum,
         unit: invUnit.trim() || 'pcs',
         reorderLevel: Number.isFinite(reorderNum) ? reorderNum : 5,
@@ -180,7 +211,7 @@ export function ExpensesInventoryView({
       });
       setInvSku('');
       setInvName('');
-      setInvQty('10');
+      setInvQty('0');
       setInvCost('0');
     } catch (submitErr: any) {
       setInvError(submitErr?.message || 'Unable to add inventory item.');
@@ -189,48 +220,53 @@ export function ExpensesInventoryView({
     }
   }
 
+  const canSubmitExpense =
+    branches.length > 0 && expenseCategories.length > 0 && !isSubmittingExp;
+  const canSubmitInventory =
+    branches.length > 0 && inventoryCategories.length > 0 && !isSubmittingInv;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-xl font-bold tracking-tight text-zinc-950">
             Expenses &amp; Inventory Stock
           </h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Log dated operational expenses with Cash, GCash, or Bank payment methods and manage branch inventory.
+          <p className="text-sm text-zinc-600 mt-0.5">
+            Record dated operational expenses and monitor branch stock levels.
           </p>
         </div>
 
         <div
           role="tablist"
           aria-label="Expenses and Inventory sections"
-          className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start"
+          className="inline-flex items-center gap-1 p-1 bg-zinc-100 border border-zinc-200 rounded-md self-start"
         >
           <button
             type="button"
             role="tab"
             aria-selected={subTab === 'expenses'}
             onClick={() => setSubTab('expenses')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
               subTab === 'expenses'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-zinc-950 shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
-            Expense Ledger ({expenses.length})
+            Expenses ({expenses.length})
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={subTab === 'inventory'}
             onClick={() => setSubTab('inventory')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+            className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
               subTab === 'inventory'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
+                ? 'bg-white text-zinc-950 shadow-2xs'
+                : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
-            Inventory Stock ({inventory.length})
+            Inventory ({inventory.length})
           </button>
         </div>
       </div>
@@ -240,16 +276,37 @@ export function ExpensesInventoryView({
           {/* Expense Entry Form */}
           <form
             onSubmit={handleExpenseSubmit}
-            className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+            className="bg-white border border-zinc-200 rounded-lg p-6 space-y-4"
           >
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-sm font-semibold text-zinc-950">
               Record New Expense
             </h2>
+
+            {(branches.length === 0 || expenseCategories.length === 0) && (
+              <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 text-xs text-zinc-700 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {branches.length === 0
+                    ? 'A branch must be created before recording expenses.'
+                    : 'At least one expense category must be configured before recording expenses.'}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNavigate(branches.length === 0 ? 'branches' : 'admin')
+                    }
+                    className="font-semibold text-zinc-950 underline cursor-pointer"
+                  >
+                    {branches.length === 0 ? 'Add Branch' : 'Configure Categories'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {expError && (
               <div
                 role="alert"
-                className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"
+                className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-700"
               >
                 {expError}
               </div>
@@ -259,7 +316,7 @@ export function ExpensesInventoryView({
               <div>
                 <label
                   htmlFor="exp-branch"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
                   Branch
                 </label>
@@ -267,21 +324,25 @@ export function ExpensesInventoryView({
                   id="exp-branch"
                   value={effectiveExpBranchId}
                   onChange={(e) => setExpBranchId(Number(e.target.value))}
-                  disabled={selectedBranchId !== 'all'}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  disabled={selectedBranchId !== 'all' || branches.length === 0}
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
+                  {branches.length === 0 ? (
+                    <option value={0}>No branches available</option>
+                  ) : (
+                    branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
               <div>
                 <label
                   htmlFor="exp-date"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
                   Expense Date
                 </label>
@@ -291,36 +352,40 @@ export function ExpensesInventoryView({
                   value={expDate}
                   onChange={(e) => setExpDate(e.target.value)}
                   required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="exp-category"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
                   Category
                 </label>
                 <select
                   id="exp-category"
-                  value={expCategory}
+                  value={effectiveExpCategory}
                   onChange={(e) => setExpCategory(e.target.value)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  disabled={expenseCategories.length === 0}
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 >
-                  <option value="Materials Purchase">Materials Purchase</option>
-                  <option value="Freight & Logistics">Freight &amp; Logistics</option>
-                  <option value="Fuel & Utilities">Fuel &amp; Utilities</option>
-                  <option value="Equipment Maintenance">Equipment Maintenance</option>
-                  <option value="Store Operations">Store Operations</option>
-                  <option value="Site Supplies">Site Supplies</option>
+                  {expenseCategories.length === 0 ? (
+                    <option value="">No expense categories</option>
+                  ) : (
+                    expenseCategories.map((cat) => (
+                      <option key={cat.id} value={cat.name}>
+                        {cat.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
               <div>
                 <label
                   htmlFor="exp-amount"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
                   Amount (PHP)
                 </label>
@@ -333,7 +398,7 @@ export function ExpensesInventoryView({
                   value={expAmount}
                   onChange={(e) => setExpAmount(e.target.value)}
                   required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
             </div>
@@ -342,36 +407,36 @@ export function ExpensesInventoryView({
               <div className="lg:col-span-5">
                 <label
                   htmlFor="exp-description"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
-                  Item or Expense Description
+                  Description
                 </label>
                 <input
                   id="exp-description"
                   type="text"
-                  placeholder="e.g., Cement delivery or generator fuel refill"
+                  placeholder="Expense description"
                   value={expDescription}
                   onChange={(e) => setExpDescription(e.target.value)}
                   required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
 
               <div className="lg:col-span-3">
-                <span className="block text-xs font-medium text-slate-700 mb-1">
+                <span className="block text-xs font-medium text-zinc-700 mb-1">
                   Payment Method
                 </span>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-100 border border-zinc-200 rounded-md">
                   {(['cash', 'gcash', 'bank'] as PaymentMethod[]).map((method) => (
                     <button
                       key={method}
                       type="button"
                       onClick={() => setExpMethod(method)}
                       aria-pressed={expMethod === method}
-                      className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                         expMethod === method
-                          ? 'bg-white text-teal-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          ? 'bg-white text-zinc-950 shadow-2xs'
+                          : 'text-zinc-600 hover:text-zinc-950'
                       }`}
                     >
                       {method === 'cash'
@@ -387,7 +452,7 @@ export function ExpensesInventoryView({
               <div className="lg:col-span-2">
                 <label
                   htmlFor="exp-ref"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-medium text-zinc-700 mb-1"
                 >
                   Reference No.
                 </label>
@@ -397,15 +462,15 @@ export function ExpensesInventoryView({
                   placeholder="Optional"
                   value={expRef}
                   onChange={(e) => setExpRef(e.target.value)}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
 
               <div className="lg:col-span-2">
                 <button
                   type="submit"
-                  disabled={isSubmittingExp}
-                  className="w-full h-10 px-4 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+                  disabled={!canSubmitExpense}
+                  className="w-full h-9 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-md hover:bg-zinc-800 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   {isSubmittingExp ? 'Saving...' : 'Save Expense'}
                 </button>
@@ -414,11 +479,11 @@ export function ExpensesInventoryView({
           </form>
 
           {/* Expense Filter & Table */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
+            <div className="p-4 border-b border-zinc-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="relative flex-1 max-w-sm">
                 <Search
-                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                  className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2"
                   aria-hidden="true"
                 />
                 <input
@@ -427,24 +492,24 @@ export function ExpensesInventoryView({
                   placeholder="Search description, category, or ref..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-9 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 pl-9 pr-3 text-sm bg-zinc-50 border border-zinc-200 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
 
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+              <div className="inline-flex items-center gap-1 p-1 bg-zinc-100 border border-zinc-200 rounded-md self-start">
                 {(['all', 'cash', 'gcash', 'bank'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setMethodFilter(m)}
-                    className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
                       methodFilter === m
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-zinc-950 shadow-2xs'
+                        : 'text-zinc-600 hover:text-zinc-950'
                     }`}
                   >
                     {m === 'all'
-                      ? 'All Methods'
+                      ? 'All'
                       : m === 'cash'
                       ? 'Cash'
                       : m === 'gcash'
@@ -458,7 +523,7 @@ export function ExpensesInventoryView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <tr className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
                     <th className="py-2.5 px-4">Date</th>
                     <th className="py-2.5 px-4">Branch</th>
                     <th className="py-2.5 px-4">Category</th>
@@ -469,28 +534,28 @@ export function ExpensesInventoryView({
                     <th className="py-2.5 px-4 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
+                <tbody className="divide-y divide-zinc-200 text-sm">
                   {filteredExpenses.map((exp) => (
-                    <tr key={exp.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                    <tr key={exp.id} className="hover:bg-zinc-50/70 transition-colors">
+                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-zinc-600 whitespace-nowrap">
                         {exp.expenseDate}
                       </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                      <td className="py-3 px-4 text-zinc-700 whitespace-nowrap">
                         {branchMap.get(exp.branchId) || `Branch #${exp.branchId}`}
                       </td>
-                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                      <td className="py-3 px-4 text-zinc-600 whitespace-nowrap">
                         {exp.category}
                       </td>
-                      <td className="py-3 px-4 text-slate-900 font-medium">
+                      <td className="py-3 px-4 text-zinc-950 font-medium">
                         {exp.description}
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap text-slate-800 font-medium">
+                      <td className="py-3 px-4 whitespace-nowrap text-zinc-800 font-medium">
                         {formatPaymentMethod(exp.paymentMethod)}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                      <td className="py-3 px-4 font-mono text-xs text-zinc-500 whitespace-nowrap">
                         {exp.referenceNo || '—'}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-zinc-950 whitespace-nowrap">
                         {formatCurrency(exp.amount)}
                       </td>
                       <td className="py-3 px-4 text-right">
@@ -498,7 +563,7 @@ export function ExpensesInventoryView({
                           type="button"
                           aria-label={`Delete expense ${exp.description}`}
                           onClick={() => onDeleteExpense(exp.id)}
-                          className="p-1.5 text-slate-400 hover:text-red-600 rounded-md transition-colors cursor-pointer"
+                          className="p-1.5 text-zinc-400 hover:text-red-600 rounded transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
@@ -507,8 +572,8 @@ export function ExpensesInventoryView({
                   ))}
                   {filteredExpenses.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
-                        No expenses match the current branch or payment filter.
+                      <td colSpan={8} className="py-10 text-center text-sm text-zinc-500">
+                        No expense entries recorded yet.
                       </td>
                     </tr>
                   )}
@@ -519,191 +584,229 @@ export function ExpensesInventoryView({
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Inventory Entry Form */}
-          <form
-            onSubmit={handleInventorySubmit}
-            className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
-          >
-            <h2 className="text-base font-semibold text-slate-900">
-              Add Inventory Stock Item
-            </h2>
+          {/* Admin-only Inventory Creation Form */}
+          {isAdmin ? (
+            <form
+              onSubmit={handleInventorySubmit}
+              className="bg-white border border-zinc-200 rounded-lg p-6 space-y-4"
+            >
+              <h2 className="text-sm font-semibold text-zinc-950">
+                Add Inventory Item (Admin)
+              </h2>
 
-            {invError && (
-              <div
-                role="alert"
-                className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700"
-              >
-                {invError}
-              </div>
-            )}
+              {(branches.length === 0 || inventoryCategories.length === 0) && (
+                <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 text-xs text-zinc-700 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {branches.length === 0
+                      ? 'Create a branch first before adding inventory items.'
+                      : 'Add at least one Inventory category in Admin Console first.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNavigate(branches.length === 0 ? 'branches' : 'admin')
+                    }
+                    className="font-semibold text-zinc-950 underline cursor-pointer"
+                  >
+                    {branches.length === 0 ? 'Add Branch' : 'Add Category'}
+                  </button>
+                </div>
+              )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label
-                  htmlFor="inv-branch"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+              {invError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-red-700"
                 >
-                  Branch
-                </label>
-                <select
-                  id="inv-branch"
-                  value={effectiveInvBranchId}
-                  onChange={(e) => setInvBranchId(Number(e.target.value))}
-                  disabled={selectedBranchId !== 'all'}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
+                  {invError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label
+                    htmlFor="inv-branch"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Branch
+                  </label>
+                  <select
+                    id="inv-branch"
+                    value={effectiveInvBranchId}
+                    onChange={(e) => setInvBranchId(Number(e.target.value))}
+                    disabled={selectedBranchId !== 'all' || branches.length === 0}
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  >
+                    {branches.length === 0 ? (
+                      <option value={0}>No branches available</option>
+                    ) : (
+                      branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="inv-sku"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    SKU Code
+                  </label>
+                  <input
+                    id="inv-sku"
+                    type="text"
+                    placeholder="SKU code"
+                    value={invSku}
+                    onChange={(e) => setInvSku(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="inv-name"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Item Name
+                  </label>
+                  <input
+                    id="inv-name"
+                    type="text"
+                    placeholder="Item name"
+                    value={invName}
+                    onChange={(e) => setInvName(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="inv-category"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Category
+                  </label>
+                  <select
+                    id="inv-category"
+                    value={effectiveInvCategory}
+                    onChange={(e) => setInvCategory(e.target.value)}
+                    disabled={inventoryCategories.length === 0}
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  >
+                    {inventoryCategories.length === 0 ? (
+                      <option value="">No inventory categories</option>
+                    ) : (
+                      inventoryCategories.map((cat) => (
+                        <option key={cat.id} value={cat.name}>
+                          {cat.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="inv-sku"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  SKU Code
-                </label>
-                <input
-                  id="inv-sku"
-                  type="text"
-                  placeholder="e.g., WH-CEM-041"
-                  value={invSku}
-                  onChange={(e) => setInvSku(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 items-end">
+                <div>
+                  <label
+                    htmlFor="inv-qty"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Initial Qty
+                  </label>
+                  <input
+                    id="inv-qty"
+                    type="number"
+                    min="0"
+                    value={invQty}
+                    onChange={(e) => setInvQty(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="inv-name"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Item Name
-                </label>
-                <input
-                  id="inv-name"
-                  type="text"
-                  placeholder="e.g., Galvanized Iron Sheet"
-                  value={invName}
-                  onChange={(e) => setInvName(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
+                <div>
+                  <label
+                    htmlFor="inv-unit"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Unit
+                  </label>
+                  <input
+                    id="inv-unit"
+                    type="text"
+                    placeholder="pcs"
+                    value={invUnit}
+                    onChange={(e) => setInvUnit(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="inv-category"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                <div>
+                  <label
+                    htmlFor="inv-reorder"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Reorder At
+                  </label>
+                  <input
+                    id="inv-reorder"
+                    type="number"
+                    min="0"
+                    value={invReorder}
+                    onChange={(e) => setInvReorder(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="inv-cost"
+                    className="block text-xs font-medium text-zinc-700 mb-1"
+                  >
+                    Unit Cost (PHP)
+                  </label>
+                  <input
+                    id="inv-cost"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={invCost}
+                    onChange={(e) => setInvCost(e.target.value)}
+                    required
+                    className="w-full h-9 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={!canSubmitInventory}
+                  className="col-span-2 sm:col-span-1 h-9 px-4 text-xs font-semibold text-white bg-zinc-900 rounded-md hover:bg-zinc-800 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  Category
-                </label>
-                <input
-                  id="inv-category"
-                  type="text"
-                  value={invCategory}
-                  onChange={(e) => setInvCategory(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
+                  {isSubmittingInv ? 'Adding...' : 'Add Item'}
+                </button>
               </div>
+            </form>
+          ) : (
+            <div className="bg-white border border-zinc-200 rounded-lg px-5 py-3 text-xs text-zinc-600">
+              New inventory SKUs are added by an administrator. You can search stock and adjust quantities below.
             </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 items-end">
-              <div>
-                <label
-                  htmlFor="inv-qty"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Initial Qty
-                </label>
-                <input
-                  id="inv-qty"
-                  type="number"
-                  min="0"
-                  value={invQty}
-                  onChange={(e) => setInvQty(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="inv-unit"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Unit
-                </label>
-                <input
-                  id="inv-unit"
-                  type="text"
-                  placeholder="pcs / bags"
-                  value={invUnit}
-                  onChange={(e) => setInvUnit(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="inv-reorder"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Reorder At
-                </label>
-                <input
-                  id="inv-reorder"
-                  type="number"
-                  min="0"
-                  value={invReorder}
-                  onChange={(e) => setInvReorder(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="inv-cost"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Unit Cost (PHP)
-                </label>
-                <input
-                  id="inv-cost"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={invCost}
-                  onChange={(e) => setInvCost(e.target.value)}
-                  required
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmittingInv}
-                className="col-span-2 sm:col-span-1 h-10 px-4 text-sm font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                {isSubmittingInv ? 'Adding...' : 'Add Item'}
-              </button>
-            </div>
-          </form>
+          )}
 
           {/* Inventory Table */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="p-4 border-b border-slate-200">
+          <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
+            <div className="p-4 border-b border-zinc-200">
               <div className="relative max-w-sm">
                 <Search
-                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
+                  className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2"
                   aria-hidden="true"
                 />
                 <input
@@ -712,7 +815,7 @@ export function ExpensesInventoryView({
                   placeholder="Search SKU, item name, or branch..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full h-9 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-9 pl-9 pr-3 text-sm bg-zinc-50 border border-zinc-200 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
                 />
               </div>
             </div>
@@ -720,34 +823,38 @@ export function ExpensesInventoryView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <tr className="border-b border-zinc-200 bg-zinc-50 text-xs font-medium text-zinc-500">
                     <th className="py-2.5 px-4">SKU</th>
                     <th className="py-2.5 px-4">Item Name</th>
+                    <th className="py-2.5 px-4">Category</th>
                     <th className="py-2.5 px-4">Branch</th>
                     <th className="py-2.5 px-4 text-right">Unit Cost</th>
-                    <th className="py-2.5 px-4 text-right">Stock Level</th>
+                    <th className="py-2.5 px-4 text-right">Stock</th>
                     <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4 text-right">Adjust Qty</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-sm">
+                <tbody className="divide-y divide-zinc-200 text-sm">
                   {filteredInventory.map((item) => {
                     const isLow = item.quantity <= item.reorderLevel;
                     return (
-                      <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                      <tr key={item.id} className="hover:bg-zinc-50/70 transition-colors">
+                        <td className="py-3 px-4 font-mono text-xs text-zinc-600 whitespace-nowrap">
                           {item.sku}
                         </td>
-                        <td className="py-3 px-4 font-medium text-slate-900">
+                        <td className="py-3 px-4 font-medium text-zinc-950">
                           {item.name}
                         </td>
-                        <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                        <td className="py-3 px-4 text-xs text-zinc-600 whitespace-nowrap">
+                          {item.category}
+                        </td>
+                        <td className="py-3 px-4 text-zinc-700 whitespace-nowrap">
                           {branchMap.get(item.branchId) || `Branch #${item.branchId}`}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-zinc-700 whitespace-nowrap">
                           {formatCurrency(item.unitCost)}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-zinc-950 whitespace-nowrap">
                           {item.quantity} {item.unit}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap text-xs font-medium">
@@ -767,7 +874,7 @@ export function ExpensesInventoryView({
                               onClick={() =>
                                 onAdjustInventory(item.id, Math.max(0, item.quantity - 1))
                               }
-                              className="p-1.5 border border-slate-200 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                              className="p-1.5 border border-zinc-200 rounded hover:bg-zinc-100 text-zinc-700 cursor-pointer"
                             >
                               <Minus className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -775,10 +882,20 @@ export function ExpensesInventoryView({
                               type="button"
                               aria-label={`Increase stock for ${item.name}`}
                               onClick={() => onAdjustInventory(item.id, item.quantity + 1)}
-                              className="p-1.5 border border-slate-200 rounded hover:bg-slate-100 text-slate-700 cursor-pointer"
+                              className="p-1.5 border border-zinc-200 rounded hover:bg-zinc-100 text-zinc-700 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                aria-label={`Delete item ${item.name}`}
+                                onClick={() => onDeleteInventoryItem(item.id)}
+                                className="p-1.5 text-zinc-400 hover:text-red-600 rounded ml-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -786,8 +903,8 @@ export function ExpensesInventoryView({
                   })}
                   {filteredInventory.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                        No inventory items match your filter.
+                      <td colSpan={8} className="py-10 text-center text-sm text-zinc-500">
+                        No inventory items added yet.
                       </td>
                     </tr>
                   )}
