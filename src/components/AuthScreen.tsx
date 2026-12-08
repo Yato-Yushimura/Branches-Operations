@@ -206,6 +206,36 @@ export function AuthScreen({
                 </div>
               )}
 
+              {localMode && (
+                <details className="rounded-md border border-zinc-200 p-3.5">
+                  <summary className="text-sm font-medium text-zinc-800 cursor-pointer">
+                    Connect a Django/MySQL backend
+                  </summary>
+                  <p className="mt-2 text-xs text-zinc-600 leading-relaxed">
+                    Enter the backend’s public HTTPS address. The server must be running and allow this GitHub Pages site in its CORS settings.
+                  </p>
+                  <form onSubmit={handleBackendSubmit} className="mt-3 space-y-2">
+                    <label htmlFor="backend-url" className="sr-only">Django backend URL</label>
+                    <input
+                      id="backend-url"
+                      type="url"
+                      placeholder="https://your-django-server.example"
+                      value={backendUrlInput}
+                      onChange={(e) => setBackendUrlInput(e.target.value)}
+                      required
+                      className="w-full h-10 px-3 text-sm bg-white border border-zinc-300 rounded-md text-zinc-950 focus:outline-none focus:ring-2 focus:ring-zinc-900"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isConnectingBackend}
+                      className="w-full h-10 px-4 text-sm font-semibold text-white bg-zinc-900 rounded-md hover:bg-zinc-800 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      {isConnectingBackend ? 'Connecting...' : 'Connect Backend Server'}
+                    </button>
+                  </form>
+                </details>
+              )}
+
               {activeError && (
                 <div
                   role="alert"

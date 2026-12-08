@@ -12,7 +12,7 @@ Multi-branch operations ledger for tracking expenses, worker payroll, inventory 
   - RFC-4180 `.csv` download.
   - Server-proxied Google Sheets creation & sync (`/api/sheets/*`).
 - **Model Context Protocol (MCP) Server**: Authenticated JSON-RPC 2.0 endpoint at `POST /mcp` for external AI clients and tools.
-- **PostgreSQL + Firebase Auth**: Cloud SQL in AI Studio provides **PostgreSQL** (via Drizzle ORM in `src/db/`) paired with the Express + Python backend (`server.ts`, `backend/report_engine.py`), server-side `scrypt` password sessions, and optional Google Sign-In.
+- **Django + MySQL API**: `django_backend/` provides the Django API and MySQL persistence for server-side admin login and ledger data. The GitHub Pages build can be connected to its public API URL from the sign-in page or by setting the `VITE_API_BASE_URL` Actions variable.
 
 ## Environment Configuration
 
@@ -57,14 +57,18 @@ This repository includes `.github/workflows/deploy.yml` to compile the Vite bund
 3. Set **Source** to **GitHub Actions** (instead of *Deploy from a branch*).
 4. Re-run or push to `main` so the **Build and Deploy to GitHub Pages** workflow publishes `dist/`.
 
-> **Note:** GitHub Pages hosts static frontend files only. PostgreSQL persistence, server-side Admin authentication, Google Sheets proxying, and `/mcp` require deploying the Express + Python backend (`npm start`) on a Node/container host (such as Cloud Run, Render, or Railway). You can optionally point a static frontend at a hosted backend by setting `VITE_API_BASE_URL` in GitHub Actions repository variables.
+> **Note:** GitHub Pages hosts static frontend files only. Django, MySQL persistence, and server-side Admin authentication require a reachable Django API. MySQL running only on your computer is not reachable from GitHub Pages or a cloud host without an explicitly configured network path. See [`django_backend/README.md`](django_backend/README.md) for setup and hosting steps. The optional `VITE_API_BASE_URL` GitHub Actions repository variable preconfigures the API address.
 
 When GitHub Pages cannot reach the configured backend, the frontend offers a browser-only fallback so you can open the ledger and create a local admin login. Local accounts and ledger entries stay in that browser and do not sync. This mode is not secure server-side authentication; do not use it for sensitive or business-critical data. Google Sheets proxying and MCP access still need the hosted backend.
 
 ## MCP Connection Setup
 
+The Django API currently exposes only MCP initialization and ping. Full MCP tools and resources from the original backend are not implemented in this API yet. The UI can manage token records, but the endpoint is not ready for normal MCP client use.
+
+The MCP setup below applies only to the original Express backend deployment:
+
 1. Sign in as the Administrator and open **Admin Console -> MCP Connections**.
-2. Issue a scoped Bearer token (`read` or `read_write`). Copy the revealed token immediately — only its SHA-256 hash is stored in PostgreSQL.
+2. Issue a scoped Bearer token (`read` or `read_write`). Copy the revealed token immediately — only its SHA-256 hash is stored by that backend.
 3. Configure your MCP client to connect via HTTP `POST` to `<APP_URL>/mcp`:
 
 ```json

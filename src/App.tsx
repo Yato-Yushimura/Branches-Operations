@@ -107,7 +107,11 @@ export default function App() {
   const [mcpTokens, setMcpTokens] = useState<McpTokenRecord[]>([]);
 
   const [apiBase, setApiBase] = useState(() =>
-    (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+    (
+      import.meta.env.VITE_API_BASE_URL ||
+      (typeof window !== 'undefined' ? window.localStorage.getItem('branchledger.apiBase') : '') ||
+      ''
+    ).replace(/\/+$/, '')
   );
   const isGithubPages =
     typeof window !== 'undefined' &&
@@ -170,10 +174,11 @@ export default function App() {
     const ok = await fetchAuthBootstrap(clean);
     if (!ok) {
       throw new Error(
-        'Could not reach /api/auth/status at that URL. Verify the server is running and CORS_ORIGINS includes this page origin.'
+        'Could not reach /api/auth/status at that URL. Verify the Django server is running, the URL is publicly reachable over HTTPS, and CORS_ALLOWED_ORIGINS includes https://yato-yushimura.github.io.'
       );
     }
     setApiBase(clean);
+    window.localStorage.setItem('branchledger.apiBase', clean);
     await initFirebaseClient(clean);
   }
 

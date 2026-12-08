@@ -11,3 +11,6 @@ service-account*.json
 *.pem
 *.key
 .playwright-cli/
+__pycache__/
+*.py[cod]
+django_backend/local.sqlite3
