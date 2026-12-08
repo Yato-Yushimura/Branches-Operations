@@ -64,7 +64,7 @@ import type { WorksheetData } from './src/utils/spreadsheet.ts';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 function runPythonReportEngine(payload: unknown): Promise<{
   report: ReturnType<typeof computeAutomatedReport>;
@@ -935,6 +935,10 @@ async function startServer() {
         },
       });
     }
+  });
+
+  app.use('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

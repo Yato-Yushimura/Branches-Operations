@@ -12,7 +12,7 @@ Multi-branch operations ledger for tracking expenses, worker payroll, inventory 
   - RFC-4180 `.csv` download.
   - Server-proxied Google Sheets creation & sync (`/api/sheets/*`).
 - **Model Context Protocol (MCP) Server**: Authenticated JSON-RPC 2.0 endpoint at `POST /mcp` for external AI clients and tools.
-- **PostgreSQL + Firebase Auth**: Cloud SQL (PostgreSQL via Drizzle ORM) persistence paired with server-side `scrypt` password sessions and optional Google Sign-In.
+- **PostgreSQL + Firebase Auth**: Cloud SQL in AI Studio provides **PostgreSQL** (via Drizzle ORM in `src/db/`) paired with the Express + Python backend (`server.ts`, `backend/report_engine.py`), server-side `scrypt` password sessions, and optional Google Sign-In.
 
 ## Environment Configuration
 
