@@ -41,11 +41,18 @@ export async function initFirebaseClient(): Promise<boolean> {
       let config: Record<string, string> | null = buildConfigFromEnv();
 
       if (!config) {
-        const res = await fetch('/api/auth/config').catch(() => null);
-        if (res && res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data?.enabled && data?.config?.apiKey) {
-            config = data.config;
+        const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+        const isStaticGhPages =
+          typeof window !== 'undefined' &&
+          window.location.hostname.endsWith('.github.io') &&
+          !apiBase;
+        if (!isStaticGhPages) {
+          const res = await fetch(`${apiBase}/api/auth/config`).catch(() => null);
+          if (res && res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.enabled && data?.config?.apiKey) {
+              config = data.config;
+            }
           }
         }
       }

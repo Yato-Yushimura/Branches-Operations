@@ -46,9 +46,18 @@ npm run build        # Production Vite build (uses relative ./assets/ paths)
 npx tsx --test src/utils/ledger.test.ts src/utils/spreadsheet.test.ts src/lib/mcp.test.ts
 ```
 
-## GitHub Pages / Static Hosting Notes
+## GitHub Pages Deployment
 
-`vite.config.ts` compiles production assets using `base: './'` so static subpath deployments (such as `https://<user>.github.io/<repo>/`) resolve `./assets/*` bundles cleanly instead of hitting 404 root paths. Note that PostgreSQL persistence, Admin authentication, Google Sheets proxying, and `/mcp` require running the Node/Express server (`npm start`).
+If GitHub Pages is configured to serve directly from the `main` branch root, browsers hit a blank white page because the root `index.html` references the uncompiled `/src/main.tsx` TypeScript entry point.
+
+This repository includes `.github/workflows/deploy.yml` to compile the Vite bundle (`dist/` with relative `base: './'` paths and `.nojekyll`) automatically:
+
+1. Push the repository (including `.github/workflows/deploy.yml`) to GitHub.
+2. Open your repository **Settings → Pages → Build and deployment**.
+3. Set **Source** to **GitHub Actions** (instead of *Deploy from a branch*).
+4. Re-run or push to `main` so the **Build and Deploy to GitHub Pages** workflow publishes `dist/`.
+
+> **Note:** GitHub Pages hosts static frontend files only. PostgreSQL persistence, Admin authentication, Google Sheets proxying, and `/mcp` require deploying the Express + Python backend (`npm start`) on a Node/container host (such as Cloud Run, Render, or Railway). You can optionally point a static frontend at a hosted backend by setting `VITE_API_BASE_URL` in GitHub Actions repository variables.
 
 ## MCP Connection Setup
 

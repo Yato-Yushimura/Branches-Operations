@@ -96,7 +96,7 @@ export function AuthScreen({
               role="status"
               className="p-3 rounded-md bg-zinc-100 border border-zinc-200 text-xs text-zinc-700 leading-relaxed"
             >
-              Backend authentication and PostgreSQL APIs are offline on this static preview host. Start the application server to sign in and manage records.
+              Static preview host detected. Authentication, PostgreSQL persistence, Google Sheets proxying, and MCP endpoints require running the Node/Python application server (npm start) on a full-stack host.
             </div>
           )}
 

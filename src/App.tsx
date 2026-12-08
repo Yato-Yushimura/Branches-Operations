@@ -100,9 +100,23 @@ export default function App() {
   const [adminUsers, setAdminUsers] = useState<UserAccountRecord[]>([]);
   const [mcpTokens, setMcpTokens] = useState<McpTokenRecord[]>([]);
 
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+  const isStaticGithubPages =
+    typeof window !== 'undefined' &&
+    window.location.hostname.endsWith('.github.io') &&
+    !apiBase;
+
   const fetchAuthBootstrap = useCallback(async () => {
+    if (isStaticGithubPages) {
+      setAuthStatus((prev) => ({
+        ...prev,
+        googleAuthEnabled: false,
+        backendReachable: false,
+      }));
+      return;
+    }
     try {
-      const res = await fetch('/api/auth/status');
+      const res = await fetch(`${apiBase}/api/auth/status`);
       if (!res.ok) {
         setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
         return;
@@ -117,7 +131,7 @@ export default function App() {
     } catch {
       setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
     }
-  }, []);
+  }, [apiBase, isStaticGithubPages]);
 
   useEffect(() => {
     let active = true;
@@ -138,7 +152,7 @@ export default function App() {
           }
           try {
             const idToken = await firebaseUser.getIdToken();
-            const res = await fetch('/api/auth/me', {
+            const res = await fetch(`${apiBase}/api/auth/me`, {
               headers: { Authorization: `Bearer ${idToken}` },
             });
             const payload = await res.json().catch(() => ({}));
@@ -189,7 +203,8 @@ export default function App() {
         throw new Error('Authentication session expired. Please sign in again.');
       }
 
-      const res = await fetch(url, {
+      const targetUrl = url.startsWith('/api/') ? `${apiBase}${url}` : url;
+      const res = await fetch(targetUrl, {
         ...options,
         headers: {
           'Content-Type': 'application/json',
@@ -203,7 +218,7 @@ export default function App() {
       }
       return data;
     },
-    [sessionToken, usingFirebaseAuth]
+    [sessionToken, usingFirebaseAuth, apiBase]
   );
 
   const loadWorkspace = useCallback(async () => {
@@ -254,7 +269,7 @@ export default function App() {
     setAuthError(null);
     setIsSigningIn(true);
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(`${apiBase}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -282,7 +297,7 @@ export default function App() {
     setAuthError(null);
     setIsSigningIn(true);
     try {
-      const res = await fetch('/api/auth/bootstrap-admin', {
+      const res = await fetch(`${apiBase}/api/auth/bootstrap-admin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
@@ -309,7 +324,7 @@ export default function App() {
     try {
       const { user: signedInUser, accessToken } = await signInWithGoogleAndSheets();
       const idToken = await signedInUser.getIdToken();
-      const res = await fetch('/api/auth/me', {
+      const res = await fetch(`${apiBase}/api/auth/me`, {
         headers: { Authorization: `Bearer ${idToken}` },
       });
       const data = await res.json().catch(() => ({}));
