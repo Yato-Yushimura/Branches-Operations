@@ -129,16 +129,24 @@ export function ExpensesInventoryView({
     );
   });
 
-  const filteredInventory = inventory.filter((item) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.sku.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q) ||
-      (branchMap.get(item.branchId) || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredInventory = inventory
+    .filter((item) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.sku.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        (branchMap.get(item.branchId) || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      const dateA = Date.parse(a.updatedAt || '');
+      const dateB = Date.parse(b.updatedAt || '');
+      const orderA = Number.isNaN(dateA) ? Number.POSITIVE_INFINITY : dateA;
+      const orderB = Number.isNaN(dateB) ? Number.POSITIVE_INFINITY : dateB;
+      return orderA - orderB || a.id - b.id;
+    });
 
   async function handleExpenseSubmit(e: FormEvent) {
     e.preventDefault();
@@ -828,6 +836,7 @@ export function ExpensesInventoryView({
                     <th className="py-2.5 px-4">Item Name</th>
                     <th className="py-2.5 px-4">Category</th>
                     <th className="py-2.5 px-4">Branch</th>
+                    <th className="py-2.5 px-4">Last Updated</th>
                     <th className="py-2.5 px-4 text-right">Unit Cost</th>
                     <th className="py-2.5 px-4 text-right">Stock</th>
                     <th className="py-2.5 px-4">Status</th>
@@ -837,6 +846,10 @@ export function ExpensesInventoryView({
                 <tbody className="divide-y divide-zinc-200 text-sm">
                   {filteredInventory.map((item) => {
                     const isLow = item.quantity <= item.reorderLevel;
+                    const updatedAt = item.updatedAt ? Date.parse(item.updatedAt) : NaN;
+                    const updatedAtLabel = Number.isNaN(updatedAt)
+                      ? '—'
+                      : new Date(updatedAt).toLocaleDateString();
                     return (
                       <tr key={item.id} className="hover:bg-zinc-50/70 transition-colors">
                         <td className="py-3 px-4 font-mono text-xs text-zinc-600 whitespace-nowrap">
@@ -850,6 +863,9 @@ export function ExpensesInventoryView({
                         </td>
                         <td className="py-3 px-4 text-zinc-700 whitespace-nowrap">
                           {branchMap.get(item.branchId) || `Branch #${item.branchId}`}
+                        </td>
+                        <td className="py-3 px-4 text-zinc-600 whitespace-nowrap">
+                          {updatedAtLabel}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-zinc-700 whitespace-nowrap">
                           {formatCurrency(item.unitCost)}
@@ -903,7 +919,7 @@ export function ExpensesInventoryView({
                   })}
                   {filteredInventory.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-sm text-zinc-500">
+                      <td colSpan={9} className="py-10 text-center text-sm text-zinc-500">
                         No inventory items added yet.
                       </td>
                     </tr>

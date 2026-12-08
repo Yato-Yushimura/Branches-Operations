@@ -50,7 +50,7 @@ class InventoryItem(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['-updated_at', '-id']
+        ordering = ['updated_at', 'id']
         constraints = [models.UniqueConstraint(fields=['branch', 'sku'], name='unique_sku_per_branch')]
 
 

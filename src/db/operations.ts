@@ -47,11 +47,11 @@ export async function getWorkspaceData(assignedBranchId: number | null = null) {
             .select()
             .from(inventoryItems)
             .where(eq(inventoryItems.branchId, assignedBranchId))
-            .orderBy(desc(inventoryItems.updatedAt), desc(inventoryItems.id))
+            .orderBy(asc(inventoryItems.updatedAt), asc(inventoryItems.id))
         : db
             .select()
             .from(inventoryItems)
-            .orderBy(desc(inventoryItems.updatedAt), desc(inventoryItems.id)),
+            .orderBy(asc(inventoryItems.updatedAt), asc(inventoryItems.id)),
       assignedBranchId
         ? db
             .select()
