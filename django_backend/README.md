@@ -26,6 +26,7 @@ This folder contains the Django API used by the GitHub Pages frontend. It stores
    $env:MYSQL_PASSWORD = 'choose-a-long-password'
    $env:MYSQL_HOST = '127.0.0.1'
    $env:MYSQL_PORT = '3306'
+   $env:ADMIN_EMAIL = 'you@example.com'
    $env:DJANGO_ALLOWED_HOSTS = 'localhost,127.0.0.1'
    $env:CORS_ALLOWED_ORIGINS = 'https://yato-yushimura.github.io'
    python manage.py migrate
@@ -38,7 +39,13 @@ The local health endpoint is `http://127.0.0.1:8000/api/health`. `runserver` is 
 
 The live site is `https://yato-yushimura.github.io/Branches-Operations/`. The browser needs a **public HTTPS base URL** for Django, and that server must allow `https://yato-yushimura.github.io` in `CORS_ALLOWED_ORIGINS`. When the API responds at `/api/auth/status`, open the site, expand **Connect a Django/MySQL backend**, and paste only the base URL, such as `https://api.example.com` (no `/api` suffix). The page remembers the URL in that browser.
 
-For a persistent cloud deployment, deploy this folder as a Python web service. Set its build command to `pip install -r requirements.txt`, its start command to `gunicorn branchledger_project.wsgi:application --bind 0.0.0.0:$PORT`, set the MySQL environment variables above, and configure `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, and `CORS_ALLOWED_ORIGINS`. Run `python manage.py migrate` as a release/pre-deploy command. The database address must be reachable from the service; a MySQL server bound to `localhost` on your PC cannot be reached by a cloud host.
+### Railway setup
+
+Railway can host the Django API and MySQL in one project. Set the Django service root directory to `/django_backend`; Railway detects `requirements.txt` and uses the included `Procfile`. Add a Railway MySQL service and use private networking between the two services. Map the database service variables `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, and `MYSQLDATABASE` to the Django service variables with Railway's reference syntax. Set `DJANGO_SECRET_KEY` to a generated secret, `DJANGO_ALLOWED_HOSTS` to `.up.railway.app`, `ADMIN_EMAIL` to the email you will use for the first administrator account, and `CORS_ALLOWED_ORIGINS` to `https://yato-yushimura.github.io`. Set the pre-deploy command to `python manage.py migrate`, then generate a public HTTPS domain for the Django service (leave MySQL private). Paste that domain into the GitHub Pages backend connection field. The API rejects first-admin setup until `ADMIN_EMAIL` is configured and only accepts that address.
+
+The Railway Free plan currently includes $5 of monthly usage and no credit card, with services that sleep after idle time and wake on requests. The included MySQL volume is 0.5 GB; services stop if the usage credit runs out. The Railway trial shown in the dashboard is a one-time $5 allowance; after the trial, switch to the Free plan to avoid being prompted to upgrade. Free plan backups are not enabled by default. Check current usage and enable a backup plan before relying on it for business-critical records.
+
+Run `python manage.py migrate` as a release/pre-deploy command. The database address must be reachable from the service; a MySQL server bound to `localhost` on your PC cannot be reached by a cloud host.
 
 For a temporary personal connection, you can run Django on your PC and use a secure HTTPS tunnel that forwards to port 8000. Your computer, MySQL, and tunnel must stay running. Do not expose MySQL's port 3306 publicly, and do not use Django's development server as a production service. A stable hosted setup needs a remotely reachable MySQL database and production Django host.
 

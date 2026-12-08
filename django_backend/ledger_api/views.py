@@ -165,6 +165,11 @@ def bootstrap_admin(request):
     email = str(body.get('email', '')).strip().lower()
     password = str(body.get('password', ''))
     display_name = str(body.get('displayName', '')).strip() or 'Administrator'
+    designated_email = os_admin_email()
+    if not designated_email:
+        return error('Admin setup is not available until the server administrator configures ADMIN_EMAIL.', 503)
+    if email != designated_email:
+        return error('Use the administrator email configured for this server.', 403)
     if '@' not in email:
         return error('Please enter a valid admin email address.')
     if len(password) < 8:
