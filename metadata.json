@@ -1,0 +1,6 @@
+{
+  "name": "BranchLedger",
+  "description": "Multi-branch operations ledger for expenses, worker payroll, inventory stock, and real-time equipment status tracking across warehouses, retail stores, and project sites.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
