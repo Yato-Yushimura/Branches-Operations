@@ -25,6 +25,12 @@ import type {
   ExistingSpreadsheetInfo,
 } from './lib/sheetsApi';
 import { AuthScreen } from './components/AuthScreen';
+import {
+  authenticateLocalUser,
+  getLocalAuthStatus,
+  initializeLocalAdmin,
+  localWorkspaceRequest,
+} from './lib/offlineWorkspace';
 import { OverviewView, type NavTab } from './components/OverviewView';
 import { ExpensesInventoryView } from './components/ExpensesInventoryView';
 import { PayrollView } from './components/PayrollView';
@@ -103,10 +109,10 @@ export default function App() {
   const [apiBase, setApiBase] = useState(() =>
     (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
   );
-  const isStaticGithubPages =
+  const isGithubPages =
     typeof window !== 'undefined' &&
-    window.location.hostname.endsWith('.github.io') &&
-    !apiBase;
+    window.location.hostname.endsWith('.github.io');
+  const isLocalMode = isGithubPages && (!apiBase || !authStatus.backendReachable);
 
   const fetchAuthBootstrap = useCallback(
     async (overrideBase?: string) => {
@@ -117,8 +123,11 @@ export default function App() {
         !targetBase;
 
       if (skipOnStatic) {
+        const localStatus = getLocalAuthStatus();
         setAuthStatus((prev) => ({
           ...prev,
+          adminInitialized: localStatus.adminInitialized,
+          designatedAdminEmail: localStatus.designatedAdminEmail,
           googleAuthEnabled: false,
           backendReachable: false,
         }));
@@ -127,7 +136,12 @@ export default function App() {
       try {
         const res = await fetch(`${targetBase}/api/auth/status`);
         if (!res.ok) {
-          setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+          const localStatus = isGithubPages ? getLocalAuthStatus() : null;
+          setAuthStatus((prev) => ({
+            ...prev,
+            ...(localStatus || {}),
+            backendReachable: false,
+          }));
           return false;
         }
         const data = await res.json();
@@ -139,11 +153,16 @@ export default function App() {
         });
         return true;
       } catch {
-        setAuthStatus((prev) => ({ ...prev, backendReachable: false }));
+        const localStatus = isGithubPages ? getLocalAuthStatus() : null;
+        setAuthStatus((prev) => ({
+          ...prev,
+          ...(localStatus || {}),
+          backendReachable: false,
+        }));
         return false;
       }
     },
-    [apiBase]
+    [apiBase, isGithubPages]
   );
 
   async function handleConnectBackend(backendUrl: string) {
@@ -163,8 +182,10 @@ export default function App() {
     let unsubscribeFirebase: () => void = () => {};
 
     async function bootstrap() {
-      await fetchAuthBootstrap();
-      const firebaseReady = await initFirebaseClient(apiBase || undefined);
+      const backendOk = await fetchAuthBootstrap();
+      const firebaseReady = isGithubPages && (!apiBase || !backendOk)
+        ? false
+        : await initFirebaseClient(apiBase || undefined);
       if (!active) return;
 
       if (firebaseReady) {
@@ -213,7 +234,7 @@ export default function App() {
       active = false;
       unsubscribeFirebase();
     };
-  }, [fetchAuthBootstrap, apiBase, isStaticGithubPages]);
+  }, [fetchAuthBootstrap, apiBase, isGithubPages, isLocalMode]);
 
   const authorizedFetch = useCallback(
     async (url: string, options: RequestInit = {}) => {
@@ -226,6 +247,10 @@ export default function App() {
       }
       if (!tokenToUse) {
         throw new Error('Authentication session expired. Please sign in again.');
+      }
+
+      if (isLocalMode && currentUser) {
+        return localWorkspaceRequest(url, options, currentUser);
       }
 
       const targetUrl = url.startsWith('/api/') ? `${apiBase}${url}` : url;
@@ -243,7 +268,7 @@ export default function App() {
       }
       return data;
     },
-    [sessionToken, usingFirebaseAuth, apiBase]
+    [sessionToken, usingFirebaseAuth, apiBase, isLocalMode, currentUser]
   );
 
   const loadWorkspace = useCallback(async () => {
@@ -294,6 +319,14 @@ export default function App() {
     setAuthError(null);
     setIsSigningIn(true);
     try {
+      if (isLocalMode) {
+        const user = await authenticateLocalUser(email, password);
+        setUsingFirebaseAuth(false);
+        setSessionToken(`local:${crypto.randomUUID()}`);
+        setCurrentUser(user);
+        setActiveTab('overview');
+        return;
+      }
       const res = await fetch(`${apiBase}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -322,6 +355,21 @@ export default function App() {
     setAuthError(null);
     setIsSigningIn(true);
     try {
+      if (isLocalMode) {
+        const user = await initializeLocalAdmin(input);
+        setAuthStatus((prev) => ({
+          ...prev,
+          adminInitialized: true,
+          designatedAdminEmail: user.email,
+          backendReachable: false,
+          googleAuthEnabled: false,
+        }));
+        setUsingFirebaseAuth(false);
+        setSessionToken(`local:${crypto.randomUUID()}`);
+        setCurrentUser(user);
+        setActiveTab('overview');
+        return;
+      }
       const res = await fetch(`${apiBase}/api/auth/bootstrap-admin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -805,6 +853,7 @@ export default function App() {
         designatedAdminEmail={authStatus.designatedAdminEmail}
         googleAuthEnabled={authStatus.googleAuthEnabled}
         backendReachable={authStatus.backendReachable}
+        localMode={isLocalMode}
         currentApiBase={apiBase}
         isSigningIn={isSigningIn}
         errorMessage={authError}
@@ -1008,6 +1057,11 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {isLocalMode && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+              Browser-only mode is active. Changes are saved in this browser and do not sync. This login is not a secure server-side access control system.
+            </div>
+          )}
           {workspaceError && (
             <div
               role="alert"

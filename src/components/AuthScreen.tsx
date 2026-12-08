@@ -6,6 +6,7 @@ interface AuthScreenProps {
   designatedAdminEmail: string;
   googleAuthEnabled: boolean;
   backendReachable: boolean;
+  localMode: boolean;
   currentApiBase: string;
   isSigningIn: boolean;
   errorMessage: string | null;
@@ -24,6 +25,7 @@ export function AuthScreen({
   designatedAdminEmail,
   googleAuthEnabled,
   backendReachable,
+  localMode,
   currentApiBase,
   isSigningIn,
   errorMessage,
@@ -111,7 +113,7 @@ export function AuthScreen({
 
       <main className="flex-1 flex items-center justify-center px-4 py-12">
         <section className="w-full max-w-md bg-white border border-zinc-200 rounded-lg p-7 sm:p-8 space-y-6">
-          {!backendReachable ? (
+          {!backendReachable && !localMode ? (
             <>
               <div className="space-y-1.5">
                 <div className="w-9 h-9 rounded-md bg-zinc-100 border border-zinc-200 flex items-center justify-center mb-3">
@@ -186,10 +188,23 @@ export function AuthScreen({
                 </h1>
                 <p className="text-sm text-zinc-600 leading-relaxed">
                   {adminInitialized
-                    ? 'Sign in with credentials issued by your administrator.'
-                    : 'Set up the primary administrator password to configure branches, categories, items, and team access.'}
+                    ? localMode
+                      ? 'Sign in with the local administrator account saved in this browser.'
+                      : 'Sign in with credentials issued by your administrator.'
+                    : localMode
+                      ? 'Create a local administrator login to manage this browser’s BranchLedger data.'
+                      : 'Set up the primary administrator password to configure branches, categories, items, and team access.'}
                 </p>
               </div>
+
+              {localMode && (
+                <div className="p-3.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                  <p className="font-semibold mb-1">Browser-only mode</p>
+                  <p>
+                    Your old server account cannot be verified offline. Set up a local admin account here. Its password and ledger data stay in this browser, do not sync to other devices, and can be lost if browser data is cleared. This is not secure account authentication; do not store sensitive or business-critical records here.
+                  </p>
+                </div>
+              )}
 
               {activeError && (
                 <div
@@ -296,7 +311,7 @@ export function AuthScreen({
                 </button>
               </form>
 
-              {googleAuthEnabled && (
+              {googleAuthEnabled && !localMode && (
                 <>
                   <div className="relative">
                     <div
@@ -346,7 +361,9 @@ export function AuthScreen({
               )}
 
               <p className="text-xs text-zinc-500 leading-relaxed">
-                Access is restricted to accounts created by the administrator.
+                {localMode
+                  ? 'Use the local admin account you create in this browser.'
+                  : 'Access is restricted to accounts created by the administrator.'}
               </p>
             </>
           )}

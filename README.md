@@ -57,7 +57,9 @@ This repository includes `.github/workflows/deploy.yml` to compile the Vite bund
 3. Set **Source** to **GitHub Actions** (instead of *Deploy from a branch*).
 4. Re-run or push to `main` so the **Build and Deploy to GitHub Pages** workflow publishes `dist/`.
 
-> **Note:** GitHub Pages hosts static frontend files only. PostgreSQL persistence, Admin authentication, Google Sheets proxying, and `/mcp` require deploying the Express + Python backend (`npm start`) on a Node/container host (such as Cloud Run, Render, or Railway). You can optionally point a static frontend at a hosted backend by setting `VITE_API_BASE_URL` in GitHub Actions repository variables.
+> **Note:** GitHub Pages hosts static frontend files only. PostgreSQL persistence, server-side Admin authentication, Google Sheets proxying, and `/mcp` require deploying the Express + Python backend (`npm start`) on a Node/container host (such as Cloud Run, Render, or Railway). You can optionally point a static frontend at a hosted backend by setting `VITE_API_BASE_URL` in GitHub Actions repository variables.
+
+When GitHub Pages cannot reach the configured backend, the frontend offers a browser-only fallback so you can open the ledger and create a local admin login. Local accounts and ledger entries stay in that browser and do not sync. This mode is not secure server-side authentication; do not use it for sensitive or business-critical data. Google Sheets proxying and MCP access still need the hosted backend.
 
 ## MCP Connection Setup
 
